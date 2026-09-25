@@ -1,256 +1,94 @@
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-import math
-import numpy as np
-import pandas as pd
-
 from ml.recommender import (
-    full_recipes,
-    prepare_user_ingredients,
     recommend_recipes,
-    build_recipe_analysis,
+    get_all_recipes,
+    get_recipe_by_id,
     analyze_recipe_evolution,
+    full_recipes,
     get_recipe_ingredient_list,
+    canonicalize_phrase,
 )
 
-
-# =========================================================
-# APP
-# =========================================================
 
 app = Flask(__name__)
-
-CORS(
-    app,
-    resources={
-        r"/api/*": {
-            "origins": "*"
-        }
-    }
-)
+CORS(app)
 
 
 # =========================================================
-# JSON SANITIZER
-#
-# THIS FIXES:
-#
-# Object of type int64 is not JSON serializable
-#
-# Pandas / NumPy values can appear anywhere inside a
-# nested dictionary/list.
-#
-# Therefore we recursively convert EVERYTHING.
+# JSON HELPERS
 # =========================================================
 
-def sanitize_for_json(value):
-
+def clean_json_value(value):
     if value is None:
         return None
 
-    # NumPy scalar values
-    if isinstance(value, np.generic):
-        return sanitize_for_json(
-            value.item()
-        )
-
-    # NumPy arrays
-    if isinstance(value, np.ndarray):
-        return [
-            sanitize_for_json(item)
-            for item in value.tolist()
-        ]
-
-    # Pandas Series
-    if isinstance(value, pd.Series):
-        return {
-            str(key):
-                sanitize_for_json(item)
-            for key, item in value.items()
-        }
-
-    # Pandas DataFrame
-    if isinstance(value, pd.DataFrame):
-        return [
-            {
-                str(key):
-                    sanitize_for_json(item)
-                for key, item in row.items()
-            }
-            for row in value.to_dict(
-                orient="records"
-            )
-        ]
-
-    # Dictionaries
-    if isinstance(value, dict):
-        return {
-            str(key):
-                sanitize_for_json(item)
-            for key, item in value.items()
-        }
-
-    # Lists / tuples / sets
-    if isinstance(
-        value,
-        (list, tuple, set)
-    ):
-        return [
-            sanitize_for_json(item)
-            for item in value
-        ]
-
-    # Normal Python float NaN / infinity
-    if isinstance(value, float):
-
-        if math.isnan(value):
-            return None
-
-        if math.isinf(value):
-            return None
-
-        return value
-
-    # Pandas NA
     try:
+        if hasattr(value, "item"):
+            value = value.item()
+    except Exception:
+        pass
+
+    try:
+        import pandas as pd
 
         if pd.isna(value):
             return None
-
-    except (
-        TypeError,
-        ValueError
-    ):
+    except Exception:
         pass
 
     return value
 
 
-# =========================================================
-# LIBRARY RECIPE SUMMARY
-# =========================================================
+def clean_recipe_payload(recipe):
+    if recipe is None:
+        return None
 
-def recipe_summary(recipe_id):
+    cleaned = {}
 
-    recipe = full_recipes.iloc[
-        int(recipe_id)
-    ]
+    for key, value in recipe.items():
 
-    ingredients = get_recipe_ingredient_list(
-        recipe
-    )
+        if isinstance(value, list):
+            cleaned[key] = [
+                clean_json_value(item)
+                for item in value
+            ]
 
-    time_value = recipe.get(
-        "TotalTimeInMins"
-    )
-
-    if pd.isna(time_value):
-        time_value = None
-
-    image_url = recipe.get(
-        "image-url",
-        ""
-    )
-
-    if pd.isna(image_url):
-        image_url = ""
-
-    url = recipe.get(
-        "URL",
-        ""
-    )
-
-    if pd.isna(url):
-        url = ""
-
-    ingredient_count = recipe.get(
-        "Ingredient-count",
-        len(ingredients)
-    )
-
-    if pd.isna(ingredient_count):
-        ingredient_count = len(
-            ingredients
-        )
-
-    try:
-
-        ingredient_count = int(
-            ingredient_count
-        )
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        ingredient_count = len(
-            ingredients
-        )
-
-    result = {
-        "id":
-            int(recipe_id),
-
-        "recipe_name":
-            str(
-                recipe.get(
-                    "TranslatedRecipeName",
-                    "Untitled Recipe"
+        elif isinstance(value, dict):
+            cleaned[key] = {
+                child_key: clean_json_value(
+                    child_value
                 )
-            ),
+                for child_key, child_value
+                in value.items()
+            }
 
-        "cuisine":
-            str(
-                recipe.get(
-                    "Cuisine",
-                    "Cuisine not specified"
-                )
-            ),
+        else:
+            cleaned[key] = clean_json_value(
+                value
+            )
 
-        "time":
-            time_value,
-
-        "image_url":
-            str(image_url),
-
-        "url":
-            str(url),
-
-        "ingredients":
-            ingredients,
-
-        "ingredient_count":
-            ingredient_count,
-    }
-
-    return sanitize_for_json(
-        result
-    )
+    return cleaned
 
 
 # =========================================================
 # HEALTH
 # =========================================================
 
-@app.get("/api/health")
-def health():
-
-    return jsonify(
-        sanitize_for_json(
-            {
-                "status": "ok",
-                "recipes": len(
-                    full_recipes
-                ),
-            }
-        )
-    )
+@app.get("/")
+def home():
+    return jsonify({
+        "status": "ok",
+        "service":
+            "Intelligent Recipe Recommendation API",
+        "recipes":
+            len(full_recipes),
+    })
 
 
 # =========================================================
-# RECOMMEND
+# RECOMMENDATION
 # =========================================================
 
 @app.post("/api/recommend")
@@ -270,35 +108,34 @@ def recommend():
 
     top_k = data.get(
         "top_k",
-        5
+        20
     )
 
     if isinstance(
         ingredients,
         str
     ):
+        ingredients = [
+            item.strip()
+            for item in ingredients.split(
+                ","
+            )
+            if item.strip()
+        ]
 
-        ingredients = (
-            ingredients.split(",")
+    if (
+        not isinstance(
+            ingredients,
+            list
         )
-
-    ingredients = (
-        prepare_user_ingredients(
-            ingredients
-        )
-    )
-
-    if not ingredients:
-
-        return jsonify(
-            {
-                "error":
-                    "Add at least one ingredient."
-            }
-        ), 400
+        or not ingredients
+    ):
+        return jsonify({
+            "error":
+                "Add at least one ingredient."
+        }), 400
 
     try:
-
         top_k = max(
             1,
             min(
@@ -306,13 +143,11 @@ def recommend():
                 20
             )
         )
-
     except (
         TypeError,
         ValueError
     ):
-
-        top_k = 5
+        top_k = 20
 
     try:
 
@@ -321,26 +156,21 @@ def recommend():
             top_n=top_k
         )
 
-        response = {
-            "ingredients":
-                ingredients,
+        recipes = [
+            clean_recipe_payload(
+                recipe
+            )
+            for recipe
+            in recipes
+        ]
+
+        return jsonify({
+            "recipes":
+                recipes,
 
             "count":
                 len(recipes),
-
-            "recipes":
-                recipes,
-        }
-
-        # CRITICAL:
-        # Convert every numpy/pandas value before jsonify.
-        response = sanitize_for_json(
-            response
-        )
-
-        return jsonify(
-            response
-        )
+        })
 
     except Exception as exc:
 
@@ -348,47 +178,158 @@ def recommend():
             "Recommendation failed"
         )
 
-        return jsonify(
-            {
-                "error":
-                    f"Recommendation failed: {exc}"
-            }
-        ), 500
+        return jsonify({
+            "error":
+                str(exc)
+        }), 500
 
 
 # =========================================================
-# FULL RECIPE LIBRARY
+# RECIPE LIBRARY
+#
+# IMPORTANT:
+# - Uses the SAME complete dataset
+#   used by the recommender.
+# - Server-side pagination.
+# - Server-side recipe-name search.
+# - Does NOT load all recipes into
+#   the browser.
 # =========================================================
 
 @app.get("/api/recipes")
 def recipes():
 
-    result = [
-        recipe_summary(
-            recipe_id
+    search = (
+        request.args.get(
+            "search",
+            ""
         )
-        for recipe_id in range(
-            len(full_recipes)
-        )
-    ]
-
-    response = {
-        "count":
-            len(result),
-
-        "recipes":
-            result,
-    }
-
-    return jsonify(
-        sanitize_for_json(
-            response
-        )
+        .strip()
+        .lower()
     )
+
+    try:
+        page = max(
+            1,
+            int(
+                request.args.get(
+                    "page",
+                    1
+                )
+            )
+        )
+    except (
+        TypeError,
+        ValueError
+    ):
+        page = 1
+
+    try:
+        limit = max(
+            1,
+            min(
+                int(
+                    request.args.get(
+                        "limit",
+                        40
+                    )
+                ),
+                100
+            )
+        )
+    except (
+        TypeError,
+        ValueError
+    ):
+        limit = 40
+
+    all_recipes = (
+        get_all_recipes()
+    )
+
+    # -----------------------------------------------------
+    # LIBRARY SEARCH = RECIPE / DISH NAME ONLY
+    #
+    # Ingredient searches belong to the
+    # Ingredient Intelligence feature.
+    # -----------------------------------------------------
+
+    if search:
+
+        filtered = []
+
+        for recipe in all_recipes:
+
+            name = str(
+                recipe.get(
+                    "recipe_name",
+                    ""
+                )
+            ).lower()
+
+            if search in name:
+                filtered.append(
+                    recipe
+                )
+
+        all_recipes = filtered
+
+    total = len(
+        all_recipes
+    )
+
+    pages = max(
+        1,
+        (
+            total + limit - 1
+        ) // limit
+    )
+
+    page = min(
+        page,
+        pages
+    )
+
+    start = (
+        page - 1
+    ) * limit
+
+    end = (
+        start + limit
+    )
+
+    page_recipes = (
+        all_recipes[
+            start:end
+        ]
+    )
+
+    return jsonify({
+
+        "recipes": [
+            clean_recipe_payload(
+                recipe
+            )
+            for recipe
+            in page_recipes
+        ],
+
+        "total":
+            total,
+
+        "page":
+            page,
+
+        "limit":
+            limit,
+
+        "pages":
+            pages,
+    })
 
 
 # =========================================================
-# SINGLE RECIPE DETAIL
+# RECIPE DETAIL
 # =========================================================
 
 @app.get(
@@ -398,139 +339,290 @@ def recipe_detail(
     recipe_id
 ):
 
-    if (
-        recipe_id < 0
-        or recipe_id >= len(
-            full_recipes
-        )
-    ):
+    recipe = get_recipe_by_id(
+        recipe_id
+    )
 
-        return jsonify(
-            {
-                "error":
-                    "Recipe not found."
-            }
-        ), 404
+    if recipe is None:
 
-    try:
+        return jsonify({
+            "error":
+                "Recipe not found."
+        }), 404
 
-        recipe = build_recipe_analysis(
-            recipe_id
-        )
-
-        if recipe is None:
-
-            return jsonify(
-                {
-                    "error":
-                        "Recipe not found."
-                }
-            ), 404
-
-        response = {
-            "recipe":
+    return jsonify({
+        "recipe":
+            clean_recipe_payload(
                 recipe
-        }
-
-        # CRITICAL:
-        # This catches np.int64, np.float64,
-        # np.bool_, arrays, pandas values, etc.
-        response = sanitize_for_json(
-            response
-        )
-
-        return jsonify(
-            response
-        )
-
-    except Exception as exc:
-
-        app.logger.exception(
-            "Recipe detail failed"
-        )
-
-        return jsonify(
-            {
-                "error":
-                    f"Unable to load recipe: {exc}"
-            }
-        ), 500
+            )
+    })
 
 
 # =========================================================
-# RECIPE ANALYSIS
+# INGREDIENT INTELLIGENCE
 # =========================================================
 
 @app.get(
-    "/api/recipes/<int:recipe_id>/analysis"
+    "/api/ingredient-intelligence"
 )
-def recipe_analysis(
-    recipe_id
-):
+def ingredient_intelligence():
 
-    if (
-        recipe_id < 0
-        or recipe_id >= len(
-            full_recipes
+    ingredient = (
+        request.args.get(
+            "ingredient",
+            ""
         )
-    ):
-
-        return jsonify(
-            {
-                "error":
-                    "Recipe not found."
-            }
-        ), 404
-
-    ingredients_text = request.args.get(
-        "ingredients",
-        ""
+        .strip()
     )
 
-    if ingredients_text:
+    if not ingredient:
 
-        ingredients = ingredients_text.split(
-            ","
+        return jsonify({
+            "error":
+                "Enter an ingredient."
+        }), 400
+
+    requested = (
+        canonicalize_phrase(
+            ingredient
+        )
+    )
+
+    if not requested:
+
+        return jsonify({
+            "error":
+                "Invalid ingredient."
+        }), 400
+
+    matching_recipes = []
+
+    associated_counts = {}
+
+    cuisine_counts = {}
+
+    ingredient_counts = []
+
+    for index in range(
+        len(full_recipes)
+    ):
+
+        recipe = (
+            full_recipes.iloc[index]
         )
 
-    else:
-
-        ingredients = []
-
-    try:
-
-        recipe = build_recipe_analysis(
-            recipe_id,
-            ingredients
-        )
-
-        response = {
-            "recipe":
+        recipe_ingredients = (
+            get_recipe_ingredient_list(
                 recipe
-        }
-
-        return jsonify(
-            sanitize_for_json(
-                response
             )
         )
 
-    except Exception as exc:
+        canonical_recipe_ingredients = [
+            canonicalize_phrase(
+                item
+            )
+            for item
+            in recipe_ingredients
+        ]
 
-        app.logger.exception(
-            "Recipe analysis failed"
+        if requested not in (
+            canonical_recipe_ingredients
+        ):
+            continue
+
+        matching_recipes.append(
+            index
         )
 
-        return jsonify(
-            {
-                "error":
-                    f"Unable to analyze recipe: {exc}"
-            }
-        ), 500
+        ingredient_counts.append(
+            len(
+                recipe_ingredients
+            )
+        )
+
+        cuisine = str(
+            recipe.get(
+                "Cuisine",
+                "Unknown"
+            )
+        ).strip()
+
+        if not cuisine:
+            cuisine = "Unknown"
+
+        cuisine_counts[
+            cuisine
+        ] = (
+            cuisine_counts.get(
+                cuisine,
+                0
+            ) + 1
+        )
+
+        seen_in_recipe = set()
+
+        for item in (
+            recipe_ingredients
+        ):
+
+            canonical = (
+                canonicalize_phrase(
+                    item
+                )
+            )
+
+            if not canonical:
+                continue
+
+            if canonical == requested:
+                continue
+
+            if canonical in seen_in_recipe:
+                continue
+
+            seen_in_recipe.add(
+                canonical
+            )
+
+            associated_counts[
+                item
+            ] = (
+                associated_counts.get(
+                    item,
+                    0
+                ) + 1
+            )
+
+    recipe_count = len(
+        matching_recipes
+    )
+
+    total_recipes = len(
+        full_recipes
+    )
+
+    percentage = (
+        (
+            recipe_count
+            / total_recipes
+        )
+        * 100
+        if total_recipes
+        else 0
+    )
+
+    average_ingredient_count = (
+        sum(
+            ingredient_counts
+        )
+        / len(
+            ingredient_counts
+        )
+        if ingredient_counts
+        else 0
+    )
+
+    cuisine_distribution = [
+        {
+            "cuisine":
+                cuisine,
+
+            "count":
+                count,
+
+            "percentage":
+                round(
+                    (
+                        count
+                        / recipe_count
+                    )
+                    * 100,
+                    2
+                )
+                if recipe_count
+                else 0,
+        }
+        for cuisine, count
+        in sorted(
+            cuisine_counts.items(),
+            key=lambda item: (
+                -item[1],
+                item[0]
+            )
+        )
+    ]
+
+    associated_ingredients = [
+        {
+            "ingredient":
+                item,
+
+            "count":
+                count,
+
+            "percentage":
+                round(
+                    (
+                        count
+                        / recipe_count
+                    )
+                    * 100,
+                    2
+                )
+                if recipe_count
+                else 0,
+        }
+        for item, count
+        in sorted(
+            associated_counts.items(),
+            key=lambda item: (
+                -item[1],
+                item[0]
+            )
+        )[:30]
+    ]
+
+    return jsonify({
+
+        "ingredient":
+            ingredient,
+
+        "normalized_ingredient":
+            requested,
+
+        "recipe_count":
+            recipe_count,
+
+        "total_dataset_recipes":
+            total_recipes,
+
+        "percentage":
+            round(
+                percentage,
+                2
+            ),
+
+        "cuisine_count":
+            len(
+                cuisine_counts
+            ),
+
+        "average_ingredient_count":
+            round(
+                average_ingredient_count,
+                2
+            ),
+
+        "cuisine_distribution":
+            cuisine_distribution,
+
+        "associated_ingredients":
+            associated_ingredients,
+    })
 
 
 # =========================================================
-# RECIPE EVOLUTION
+# EVOLUTION / COUNTERFACTUAL ANALYSIS
 # =========================================================
 
 @app.post("/api/evolution")
@@ -553,18 +645,24 @@ def evolution():
         str
     ):
 
-        ingredients = (
-            ingredients.split(",")
-        )
+        ingredients = [
+            item.strip()
+            for item in ingredients.split(
+                ","
+            )
+            if item.strip()
+        ]
 
     try:
 
-        result = analyze_recipe_evolution(
-            ingredients
+        result = (
+            analyze_recipe_evolution(
+                ingredients
+            )
         )
 
         return jsonify(
-            sanitize_for_json(
+            clean_recipe_payload(
                 result
             )
         )
@@ -575,22 +673,32 @@ def evolution():
             "Evolution analysis failed"
         )
 
-        return jsonify(
-            {
-                "error":
-                    f"Evolution analysis failed: {exc}"
-            }
-        ), 500
+        return jsonify({
+            "error":
+                str(exc)
+        }), 500
 
 
 # =========================================================
-# START SERVER
+# RUN
 # =========================================================
 
 if __name__ == "__main__":
 
+    print(
+        "\nStarting Recipe Recommendation API..."
+    )
+
+    print(
+        f"Application recipes: {len(full_recipes)}"
+    )
+
+    print(
+        "API: http://127.0.0.1:5000"
+    )
+
     app.run(
         host="127.0.0.1",
         port=5000,
-        debug=True
+        debug=False
     )

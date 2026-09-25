@@ -1,7 +1,9 @@
 import os
 import re
-import pickle
 import ast
+import pickle
+from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 
 import numpy as np
 import pandas as pd
@@ -20,102 +22,76 @@ BASE_DIR = os.path.dirname(
     )
 )
 
-MODELS_DIR = os.path.join(
+DATA_PATH = os.path.join(
     BASE_DIR,
-    "models"
-)
-
-DATA_DIR = os.path.join(
-    BASE_DIR,
-    "data"
-)
-
-VECTORIZER_PATH = os.path.join(
-    MODELS_DIR,
-    "tfidf_vectorizer.pkl"
-)
-
-KNN_PATH = os.path.join(
-    MODELS_DIR,
-    "knn_model.pkl"
-)
-
-TRAIN_RECIPES_PATH = os.path.join(
-    MODELS_DIR,
-    "train_recipes.pkl"
-)
-
-TRAIN_EMBEDDINGS_PATH = os.path.join(
-    MODELS_DIR,
-    "train_semantic_embeddings.npy"
-)
-
-TRAIN_PROCESS_EMBEDDINGS_PATH = os.path.join(
-    MODELS_DIR,
-    "train_process_embeddings.npy"
-)
-
-SEMANTIC_MODEL_PATH = os.path.join(
-    MODELS_DIR,
-    "semantic_model_name.txt"
-)
-
-PROCESSED_RECIPES_PATH = os.path.join(
-    DATA_DIR,
+    "data",
     "processed_recipes.csv"
 )
 
-RAW_RECIPES_PATH = os.path.join(
-    DATA_DIR,
-    "food_recipe_dataset.csv"
+VECTORIZER_PATH = os.path.join(
+    BASE_DIR,
+    "models",
+    "tfidf_vectorizer.pkl"
+)
+
+SEMANTIC_MODEL_PATH = os.path.join(
+    BASE_DIR,
+    "models",
+    "semantic_model_name.txt"
 )
 
 
 # =========================================================
-# LOAD MODELS + DATASET
+# CONFIGURATION
 # =========================================================
 
-print("Loading recommendation models...")
+TOP_RANKING_POOL = 180
 
+SUBSTITUTION_THRESHOLD = 0.60
+SUBSTITUTION_SEMANTIC_THRESHOLD = 0.38
+
+DIRECT_MATCH_WEIGHT = 1.0
+
+RANKING_WEIGHTS = {
+    "tfidf": 0.30,
+    "semantic": 0.25,
+    "importance": 0.15,
+    "process": 0.10,
+    "feasibility": 0.10,
+    "substitution": 0.10,
+}
+
+
+# =========================================================
+# LOAD DATA / MODELS
+# =========================================================
+
+print("Loading recommendation system...")
+
+if not os.path.exists(DATA_PATH):
+    raise FileNotFoundError(
+        f"Processed dataset not found:\n{DATA_PATH}"
+    )
+
+if not os.path.exists(VECTORIZER_PATH):
+    raise FileNotFoundError(
+        f"TF-IDF vectorizer not found:\n{VECTORIZER_PATH}"
+    )
+
+if not os.path.exists(SEMANTIC_MODEL_PATH):
+    raise FileNotFoundError(
+        f"Semantic model configuration not found:\n"
+        f"{SEMANTIC_MODEL_PATH}"
+    )
+
+
+recipes = pd.read_csv(DATA_PATH)
 
 with open(
     VECTORIZER_PATH,
     "rb"
 ) as file:
-
-    vectorizer = pickle.load(
-        file
-    )
-
-
-with open(
-    KNN_PATH,
-    "rb"
-) as file:
-
-    knn = pickle.load(
-        file
-    )
-
-
-with open(
-    TRAIN_RECIPES_PATH,
-    "rb"
-) as file:
-
-    train_recipes = pickle.load(
-        file
-    )
-
-
-train_semantic_embeddings = np.load(
-    TRAIN_EMBEDDINGS_PATH
-)
-
-
-train_process_embeddings = np.load(
-    TRAIN_PROCESS_EMBEDDINGS_PATH
-)
+    vectorizer = pickle.load(file)
 
 
 with open(
@@ -123,10 +99,7 @@ with open(
     "r",
     encoding="utf-8"
 ) as file:
-
-    semantic_model_name = (
-        file.read().strip()
-    )
+    semantic_model_name = file.read().strip()
 
 
 semantic_model = SentenceTransformer(
@@ -134,231 +107,39 @@ semantic_model = SentenceTransformer(
 )
 
 
-# ---------------------------------------------------------
-# Full dataset
-#
-# IMPORTANT:
-#
-# train_recipes = 4,750 recipes
-# full_recipes  = 5,938 recipes
-#
-# The full dataset is used for application-level
-# filtering and recipe IDs.
-# ---------------------------------------------------------
-
-if os.path.exists(
-    PROCESSED_RECIPES_PATH
-):
-
-    full_recipes = pd.read_csv(
-        PROCESSED_RECIPES_PATH
-    )
-
-else:
-
-    full_recipes = pd.read_csv(
-        RAW_RECIPES_PATH
-    )
-
-
-full_recipes = (
-    full_recipes
-    .reset_index(drop=True)
-)
-
-
-# =========================================================
-# VALIDATION
-# =========================================================
-
-if len(train_recipes) != len(
-    train_semantic_embeddings
-):
-
-    raise ValueError(
-        "Mismatch between train recipes "
-        "and semantic embeddings."
-    )
-
-
-if len(train_recipes) != len(
-    train_process_embeddings
-):
-
-    raise ValueError(
-        "Mismatch between train recipes "
-        "and process embeddings."
-    )
-
-
-if (
-    "TranslatedRecipeName"
-    not in full_recipes.columns
-):
-
-    raise ValueError(
-        "Dataset must contain "
-        "TranslatedRecipeName."
-    )
-
-
-if (
-    "IngredientList"
-    not in full_recipes.columns
-):
-
-    raise ValueError(
-        "Processed dataset must contain "
-        "IngredientList."
-    )
-
-
-# =========================================================
-# FULL DATASET TF-IDF MATRIX
-#
-# The vectorizer was trained using the training split,
-# but it can transform all 5,938 application recipes.
-# =========================================================
-
-if (
-    "ProcessedIngredients"
-    in full_recipes.columns
-):
-
-    full_processed_text = (
-        full_recipes[
-            "ProcessedIngredients"
-        ]
-        .fillna("")
-        .astype(str)
-        .tolist()
-    )
-
-else:
-
-    full_processed_text = (
-        full_recipes[
-            "IngredientList"
-        ]
-        .fillna("")
-        .astype(str)
-        .tolist()
-    )
-
-
-full_tfidf_matrix = (
-    vectorizer.transform(
-        full_processed_text
-    )
-)
-
-
 print(
-    "Models loaded successfully."
+    f"Loaded {len(recipes)} recipes from complete dataset."
 )
 
 print(
-    "Semantic model:",
-    semantic_model_name
+    f"Semantic model: {semantic_model_name}"
 )
-
-print(
-    "Full evolution dataset:",
-    len(full_recipes),
-    "recipes"
-)
-
-
-# =========================================================
-# BASIC VALUE CONVERSION
-#
-# Prevents pandas / NumPy objects from leaking into API
-# results.
-# =========================================================
-
-def python_value(value):
-
-    if value is None:
-        return None
-
-    if isinstance(
-        value,
-        np.generic
-    ):
-
-        return value.item()
-
-    if isinstance(
-        value,
-        np.ndarray
-    ):
-
-        return [
-            python_value(item)
-            for item in value.tolist()
-        ]
-
-    if isinstance(
-        value,
-        (list, tuple)
-    ):
-
-        return [
-            python_value(item)
-            for item in value
-        ]
-
-    if isinstance(
-        value,
-        dict
-    ):
-
-        return {
-            str(key):
-                python_value(item)
-            for key, item in value.items()
-        }
-
-    if isinstance(
-        value,
-        float
-    ):
-
-        if np.isnan(value):
-            return None
-
-        if np.isinf(value):
-            return None
-
-    try:
-
-        if pd.isna(value):
-            return None
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        pass
-
-    return value
 
 
 # =========================================================
 # TEXT NORMALIZATION
 # =========================================================
 
-def clean_ingredient(
-    value
-):
+def clean_ingredient(value):
+    """
+    Conservative ingredient normalization.
+
+    Important:
+    - Keeps multi-word ingredient phrases.
+    - Does NOT reduce phrases to arbitrary tokens.
+    - Does NOT use an ingredient-specific synonym dictionary.
+    """
 
     if value is None:
         return ""
 
-    value = str(
+    value = str(value).lower().strip()
+
+    value = re.sub(
+        r"\([^)]*\)",
+        " ",
         value
-    ).lower().strip()
+    )
 
     value = re.sub(
         r"[^a-z0-9\s]",
@@ -375,806 +156,1070 @@ def clean_ingredient(
     return value.strip()
 
 
-def normalize_ingredient_token(
-    token
-):
+def normalize_word(word):
     """
-    Conservative singular normalization.
+    Generic morphological normalization.
+
+    This handles common singular/plural variations without
+    hard-coding ingredient-specific pairs.
+    """
+
+    word = word.strip()
+
+    if len(word) <= 3:
+        return word
+
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+
+    if word.endswith("ves") and len(word) > 4:
+        return word[:-3] + "f"
+
+    if word.endswith("es") and len(word) > 4:
+        return word[:-2]
+
+    if word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+
+    return word
+
+
+def canonical_ingredient(value):
+    """
+    Converts an ingredient phrase into a conservative canonical form.
+    """
+
+    cleaned = clean_ingredient(value)
+
+    if not cleaned:
+        return ""
+
+    words = [
+        normalize_word(word)
+        for word in cleaned.split()
+    ]
+
+    return " ".join(words)
+
+
+def ingredient_head(value):
+    """
+    Extracts the main lexical head.
 
     Examples:
 
-        eggs -> egg
-        onions -> onion
-        tomatoes -> tomato
-
-    But:
-
         rice -> rice
-        rice flour -> rice flour
+        basmati rice -> rice
+        wheat brown bread -> bread
+        cheddar cheese -> cheese
+        rice flour -> flour
 
-    The important point is that normalization is performed
-    token-by-token while whole ingredient phrases are still
-    compared exactly.
+    This is algorithmic rather than an ingredient-specific dictionary.
     """
 
-    token = clean_ingredient(
-        token
-    )
+    canonical = canonical_ingredient(value)
 
-    if not token:
+    if not canonical:
         return ""
 
-    protected_endings = (
-        "ss",
-        "us",
-        "is",
-        "ous",
-        "eous",
-        "ics",
-    )
-
-    if token.endswith(
-        protected_endings
-    ):
-
-        return token
-
-    if (
-        token.endswith("ies")
-        and len(token) > 4
-    ):
-
-        return (
-            token[:-3]
-            + "y"
-        )
-
-    if (
-        token.endswith("s")
-        and len(token) > 3
-    ):
-
-        return token[:-1]
-
-    return token
+    return canonical.split()[-1]
 
 
-def canonicalize_ingredient_phrase(
-    value
-):
+def prepare_user_ingredients(user_ingredients):
+    """
+    Accepts:
+        ["onion", "rice"]
 
-    value = clean_ingredient(
-        value
-    )
+    or:
+        "onion, rice"
+    """
 
-    if not value:
-        return ""
-
-    tokens = []
-
-    for token in value.split():
-
-        normalized = (
-            normalize_ingredient_token(
-                token
-            )
-        )
-
-        if normalized:
-            tokens.append(
-                normalized
-            )
-
-    return " ".join(
-        tokens
-    ).strip()
-
-
-def prepare_user_ingredients(
-    user_ingredients
-):
-
-    if isinstance(
-        user_ingredients,
-        str
-    ):
-
-        user_ingredients = [
-            item.strip()
-            for item
-            in user_ingredients.split(",")
-        ]
+    if isinstance(user_ingredients, str):
+        user_ingredients = user_ingredients.split(",")
 
     cleaned = []
 
-    seen = set()
+    for ingredient in user_ingredients or []:
 
-    for ingredient in (
-        user_ingredients
-        or []
-    ):
-
-        original = clean_ingredient(
+        ingredient = clean_ingredient(
             ingredient
         )
 
-        canonical = (
-            canonicalize_ingredient_phrase(
-                original
-            )
+        if not ingredient:
+            continue
+
+        canonical = canonical_ingredient(
+            ingredient
         )
 
-        if (
-            canonical
-            and canonical not in seen
-        ):
-
-            cleaned.append(
-                original
-            )
-
-            seen.add(
-                canonical
-            )
+        if canonical and canonical not in cleaned:
+            cleaned.append(canonical)
 
     return cleaned
 
 
 # =========================================================
-# RECIPE INGREDIENT LIST
+# RECIPE INGREDIENT PARSING
 # =========================================================
 
-def get_recipe_ingredient_list(
-    recipe
-):
+def parse_ingredient_value(value):
+    """
+    Handles:
+    - Python-list strings
+    - comma-separated strings
+    - actual lists
+    """
 
-    # -----------------------------------------------------
-    # Pandas Series
-    # -----------------------------------------------------
+    if value is None:
+        return []
 
-    if isinstance(
-        recipe,
-        pd.Series
-    ):
+    if isinstance(value, list):
+        raw_items = value
 
-        value = recipe.get(
-            "IngredientList",
-            []
-        )
-
-    # -----------------------------------------------------
-    # Dictionary
-    # -----------------------------------------------------
-
-    elif isinstance(
-        recipe,
-        dict
-    ):
-
-        value = recipe.get(
-            "IngredientList",
-            []
-        )
+    elif isinstance(value, tuple):
+        raw_items = list(value)
 
     else:
 
-        return []
-
-
-    # -----------------------------------------------------
-    # Already a Python list
-    # -----------------------------------------------------
-
-    if isinstance(
-        value,
-        list
-    ):
-
-        result = []
-
-        for item in value:
-
-            cleaned = clean_ingredient(
-                item
-            )
-
-            if cleaned:
-                result.append(
-                    cleaned
-                )
-
-        return result
-
-
-    # -----------------------------------------------------
-    # Missing value
-    # -----------------------------------------------------
-
-    if value is None:
-
-        return []
-
-
-    try:
-
         if pd.isna(value):
-
             return []
 
-    except (
-        TypeError,
-        ValueError
-    ):
+        text = str(value).strip()
 
-        pass
+        if not text:
+            return []
 
+        raw_items = None
 
-    value = str(
-        value
-    ).strip()
-
-
-    if not value:
-
-        return []
-
-
-    # -----------------------------------------------------
-    # Stored Python-list representation
-    #
-    # Example:
-    #
-    # ['rice', 'eggs', 'onion']
-    # -----------------------------------------------------
-
-    if (
-        value.startswith("[")
-        and value.endswith("]")
-    ):
-
-        try:
-
-            parsed = ast.literal_eval(
-                value
-            )
-
-            if isinstance(
-                parsed,
-                list
-            ):
-
-                result = []
-
-                for item in parsed:
-
-                    cleaned = (
-                        clean_ingredient(
-                            item
-                        )
-                    )
-
-                    if cleaned:
-                        result.append(
-                            cleaned
-                        )
-
-                return result
-
-        except (
-            ValueError,
-            SyntaxError
+        if (
+            text.startswith("[")
+            and text.endswith("]")
         ):
+            try:
+                parsed = ast.literal_eval(text)
 
-            pass
+                if isinstance(parsed, (list, tuple)):
+                    raw_items = list(parsed)
 
-        value = value[1:-1]
+            except Exception:
+                raw_items = None
 
-
-    # -----------------------------------------------------
-    # Comma-separated fallback
-    # -----------------------------------------------------
+        if raw_items is None:
+            raw_items = text.split(",")
 
     result = []
 
-    for item in value.split(","):
+    for item in raw_items:
 
-        cleaned = clean_ingredient(
-            item
-        )
+        cleaned = clean_ingredient(item)
 
         if cleaned:
-            result.append(
-                cleaned
-            )
+            result.append(cleaned)
 
     return result
 
 
+def get_recipe_ingredient_list(recipe):
+    """
+    Retrieves the best available ingredient representation.
+    """
+
+    if "IngredientList" in recipe.index:
+        ingredients = parse_ingredient_value(
+            recipe["IngredientList"]
+        )
+
+        if ingredients:
+            return ingredients
+
+    if "ProcessedIngredients" in recipe.index:
+
+        ingredients = parse_ingredient_value(
+            recipe["ProcessedIngredients"]
+        )
+
+        if ingredients:
+            return ingredients
+
+    if "Cleaned-Ingredients" in recipe.index:
+
+        ingredients = parse_ingredient_value(
+            recipe["Cleaned-Ingredients"]
+        )
+
+        if ingredients:
+            return ingredients
+
+    if "TranslatedIngredients" in recipe.index:
+
+        return parse_ingredient_value(
+            recipe["TranslatedIngredients"]
+        )
+
+    return []
+
+
 # =========================================================
-# STRICT INGREDIENT MATCHING
+# PREPARE COMPLETE DATASET
 # =========================================================
 
-def ingredient_direct_match(
-    recipe_ingredient,
-    user_ingredient
+print("Preparing ingredient index...")
+
+recipe_ingredient_lists = []
+
+for _, recipe in recipes.iterrows():
+
+    recipe_ingredient_lists.append(
+        get_recipe_ingredient_list(recipe)
+    )
+
+
+recipes["_runtime_ingredients"] = (
+    recipe_ingredient_lists
+)
+
+
+# =========================================================
+# DATASET INGREDIENT VOCABULARY
+# =========================================================
+
+ingredient_frequency = Counter()
+
+ingredient_recipe_frequency = Counter()
+
+ingredient_recipes = defaultdict(set)
+
+for recipe_index, ingredients in enumerate(
+    recipe_ingredient_lists
 ):
-    """
-    Strict whole-phrase comparison.
 
-    Examples:
+    unique_recipe_ingredients = set()
 
-        egg  <-> eggs
-        onion <-> onions
+    for ingredient in ingredients:
 
-        rice <-> rice
-            YES
+        canonical = canonical_ingredient(
+            ingredient
+        )
 
-        rice <-> rice flour
-            NO
+        if not canonical:
+            continue
 
-        egg <-> egg flour
-            NO
-    """
+        ingredient_frequency[
+            canonical
+        ] += 1
 
-    recipe_canonical = (
-        canonicalize_ingredient_phrase(
-            recipe_ingredient
+        unique_recipe_ingredients.add(
+            canonical
+        )
+
+        ingredient_recipes[
+            canonical
+        ].add(recipe_index)
+
+    for ingredient in unique_recipe_ingredients:
+
+        ingredient_recipe_frequency[
+            ingredient
+        ] += 1
+
+
+# =========================================================
+# INGREDIENT CONTEXT PROFILES
+# =========================================================
+
+print("Building ingredient context profiles...")
+
+ingredient_context = defaultdict(Counter)
+
+for ingredients in recipe_ingredient_lists:
+
+    canonical_ingredients = list(
+        dict.fromkeys(
+            canonical_ingredient(item)
+            for item in ingredients
+            if canonical_ingredient(item)
         )
     )
 
-    user_canonical = (
-        canonicalize_ingredient_phrase(
-            user_ingredient
-        )
+    for ingredient in canonical_ingredients:
+
+        for other in canonical_ingredients:
+
+            if ingredient == other:
+                continue
+
+            ingredient_context[
+                ingredient
+            ][other] += 1
+
+
+# =========================================================
+# UNIQUE INGREDIENT VOCABULARY
+# =========================================================
+
+unique_ingredients = sorted(
+    ingredient_frequency.keys()
+)
+
+ingredient_to_index = {
+    ingredient: index
+    for index, ingredient
+    in enumerate(unique_ingredients)
+}
+
+
+# =========================================================
+# INGREDIENT EMBEDDING CACHE
+# =========================================================
+
+print(
+    f"Ingredient vocabulary: "
+    f"{len(unique_ingredients)} unique phrases."
+)
+
+print(
+    "Encoding ingredient vocabulary for "
+    "contextual substitution..."
+)
+
+ingredient_embeddings = semantic_model.encode(
+    unique_ingredients,
+    batch_size=128,
+    show_progress_bar=False,
+    convert_to_numpy=True,
+    normalize_embeddings=True
+)
+
+ingredient_embeddings = np.asarray(
+    ingredient_embeddings,
+    dtype=np.float32
+)
+
+
+# =========================================================
+# UTILITY FUNCTIONS
+# =========================================================
+
+def min_max_normalize(values):
+    values = np.asarray(
+        values,
+        dtype=float
     )
 
-    if (
-        not recipe_canonical
-        or not user_canonical
-    ):
+    if len(values) == 0:
+        return values
 
-        return False
+    minimum = np.min(values)
+    maximum = np.max(values)
+
+    if maximum - minimum < 1e-12:
+        return np.ones_like(values)
 
     return (
-        recipe_canonical
-        == user_canonical
+        values - minimum
+    ) / (
+        maximum - minimum
     )
 
 
-def ingredient_match_quality(
-    recipe_ingredient,
-    user_ingredient
+def safe_float(value, default=0.0):
+
+    try:
+        value = float(value)
+
+        if np.isnan(value):
+            return default
+
+        return value
+
+    except Exception:
+        return default
+
+
+def sequence_similarity(
+    first,
+    second
+):
+    return SequenceMatcher(
+        None,
+        canonical_ingredient(first),
+        canonical_ingredient(second)
+    ).ratio()
+
+
+def counter_cosine_similarity(
+    first,
+    second
 ):
     """
-    Soft ingredient overlap signal.
-
-    IMPORTANT:
-
-    This is used only for ranking / analysis.
-
-    It is NEVER used for the hard feasibility filter.
+    Cosine similarity between two sparse
+    ingredient-context counters.
     """
 
-    recipe = (
-        canonicalize_ingredient_phrase(
-            recipe_ingredient
+    if not first or not second:
+        return 0.0
+
+    shared = set(first).intersection(
+        second
+    )
+
+    if not shared:
+        return 0.0
+
+    dot = sum(
+        first[item] * second[item]
+        for item in shared
+    )
+
+    norm_first = np.sqrt(
+        sum(
+            value * value
+            for value in first.values()
         )
     )
 
-    user = (
-        canonicalize_ingredient_phrase(
-            user_ingredient
+    norm_second = np.sqrt(
+        sum(
+            value * value
+            for value in second.values()
         )
     )
 
     if (
-        not recipe
-        or not user
+        norm_first <= 0
+        or norm_second <= 0
     ):
-
         return 0.0
-
-
-    if recipe == user:
-
-        return 1.0
-
-
-    recipe_tokens = set(
-        recipe.split()
-    )
-
-    user_tokens = set(
-        user.split()
-    )
-
-    overlap = (
-        recipe_tokens
-        .intersection(
-            user_tokens
-        )
-    )
-
-    if not overlap:
-
-        return 0.0
-
-
-    requested_coverage = (
-        len(overlap)
-        / len(user_tokens)
-    )
-
-    recipe_specificity = (
-        len(overlap)
-        / len(recipe_tokens)
-    )
 
     return float(
-        requested_coverage
-        * recipe_specificity
-    )
-
-
-# =========================================================
-# STRICT RECIPE FILTER
-# =========================================================
-
-def recipe_contains_all_ingredients(
-    recipe,
-    user_ingredients
-):
-
-    recipe_ingredients = (
-        get_recipe_ingredient_list(
-            recipe
+        dot / (
+            norm_first
+            * norm_second
         )
     )
 
-    if not recipe_ingredients:
 
-        return False
+# =========================================================
+# DIRECT MATCH
+# =========================================================
+
+def direct_ingredient_match(
+    recipe_ingredient,
+    user_ingredient
+):
+    """
+    Exact canonical phrase match.
+
+    rice != rice flour
+    rice != rice noodles
+    rice == rice
+    egg == eggs
+    """
+
+    return (
+        canonical_ingredient(
+            recipe_ingredient
+        )
+        ==
+        canonical_ingredient(
+            user_ingredient
+        )
+    )
 
 
-    for user_ingredient in (
-        user_ingredients
+# =========================================================
+# SUBSTITUTION SCORING
+# =========================================================
+
+def calculate_substitution_score(
+    user_ingredient,
+    candidate_ingredient
+):
+    """
+    Algorithmic contextual substitution score.
+
+    Components:
+
+    50% semantic similarity
+    20% lexical similarity
+    20% dataset-context similarity
+    10% head compatibility
+
+    This allows:
+
+        rice -> basmati rice
+        bread -> wheat brown bread
+        cheese -> cheddar cheese
+
+    while rejecting unrelated phrase extensions such as:
+
+        rice -> rice flour
+        rice -> rice noodles
+    """
+
+    user = canonical_ingredient(
+        user_ingredient
+    )
+
+    candidate = canonical_ingredient(
+        candidate_ingredient
+    )
+
+    if not user or not candidate:
+        return {
+            "score": 0.0,
+            "semantic": 0.0,
+            "lexical": 0.0,
+            "context": 0.0,
+            "head_compatible": False,
+        }
+
+    if user == candidate:
+
+        return {
+            "score": 1.0,
+            "semantic": 1.0,
+            "lexical": 1.0,
+            "context": 1.0,
+            "head_compatible": True,
+        }
+
+    user_index = ingredient_to_index.get(
+        user
+    )
+
+    candidate_index = ingredient_to_index.get(
+        candidate
+    )
+
+    semantic_score = 0.0
+
+    if (
+        user_index is not None
+        and candidate_index is not None
     ):
 
-        found = any(
-            ingredient_direct_match(
-                recipe_ingredient,
-                user_ingredient
+        semantic_score = float(
+            np.dot(
+                ingredient_embeddings[user_index],
+                ingredient_embeddings[candidate_index]
             )
-            for recipe_ingredient
-            in recipe_ingredients
         )
 
-        if not found:
+        semantic_score = float(
+            np.clip(
+                semantic_score,
+                0.0,
+                1.0
+            )
+        )
 
-            return False
+    lexical_score = sequence_similarity(
+        user,
+        candidate
+    )
 
+    context_score = counter_cosine_similarity(
+        ingredient_context.get(user),
+        ingredient_context.get(candidate)
+    )
 
-    return True
+    head_compatible = (
+        ingredient_head(user)
+        ==
+        ingredient_head(candidate)
+    )
+
+    head_score = (
+        1.0
+        if head_compatible
+        else 0.0
+    )
+
+    score = (
+        0.50 * semantic_score
+        + 0.20 * lexical_score
+        + 0.20 * context_score
+        + 0.10 * head_score
+    )
+
+    return {
+        "score": float(
+            np.clip(
+                score,
+                0.0,
+                1.0
+            )
+        ),
+        "semantic": semantic_score,
+        "lexical": lexical_score,
+        "context": context_score,
+        "head_compatible": head_compatible,
+    }
 
 
 # =========================================================
-# MATCHED INGREDIENTS
+# BUILD SUBSTITUTION CANDIDATES
 # =========================================================
 
-def get_matched_ingredients(
-    recipe,
+def build_substitution_candidates(
     user_ingredients
 ):
+    """
+    Builds a substitution map only once per query.
 
-    recipe_ingredients = (
-        get_recipe_ingredient_list(
-            recipe
+    The algorithm first gives preference to ingredients
+    sharing the same lexical head, then permits semantic
+    alternatives when sufficiently strong.
+    """
+
+    substitution_map = {}
+
+    for user_ingredient in user_ingredients:
+
+        user = canonical_ingredient(
+            user_ingredient
         )
-    )
+
+        if not user:
+            continue
+
+        candidates = []
+
+        user_index = ingredient_to_index.get(
+            user
+        )
+
+        if user_index is None:
+            continue
+
+        user_embedding = (
+            ingredient_embeddings[
+                user_index
+            ]
+        )
+
+        # -------------------------------------------------
+        # Candidate preselection using semantic similarity
+        # -------------------------------------------------
+
+        semantic_scores = (
+            ingredient_embeddings
+            @ user_embedding
+        )
+
+        top_count = min(
+            80,
+            len(unique_ingredients)
+        )
+
+        if top_count <= 0:
+            continue
+
+        top_indices = np.argpartition(
+            -semantic_scores,
+            top_count - 1
+        )[:top_count]
+
+        for candidate_index in top_indices:
+
+            candidate = unique_ingredients[
+                candidate_index
+            ]
+
+            if candidate == user:
+                continue
+
+            score_data = (
+                calculate_substitution_score(
+                    user,
+                    candidate
+                )
+            )
+
+            score = score_data[
+                "score"
+            ]
+
+            semantic = score_data[
+                "semantic"
+            ]
+
+            head_compatible = score_data[
+                "head_compatible"
+            ]
+
+            if (
+                score >= SUBSTITUTION_THRESHOLD
+                and semantic >= SUBSTITUTION_SEMANTIC_THRESHOLD
+            ):
+
+                candidates.append(
+                    {
+                        "ingredient": candidate,
+                        "score": score,
+                        "semantic": semantic,
+                        "lexical": score_data["lexical"],
+                        "context": score_data["context"],
+                        "head_compatible": head_compatible,
+                    }
+                )
+
+        candidates.sort(
+            key=lambda item: item["score"],
+            reverse=True
+        )
+
+        substitution_map[user] = (
+            candidates[:12]
+        )
+
+    return substitution_map
+
+
+# =========================================================
+# RECIPE FIT ANALYSIS
+# =========================================================
+
+def analyze_recipe_fit(
+    recipe_ingredients,
+    user_ingredients,
+    substitution_map
+):
+    """
+    Determines how the user's ingredients map onto
+    the recipe.
+
+    Direct matches are always preferred.
+
+    Substitutions are only used when no direct match
+    exists for that requested ingredient.
+    """
+
+    canonical_recipe = [
+        canonical_ingredient(item)
+        for item in recipe_ingredients
+        if canonical_ingredient(item)
+    ]
 
     matched = []
+    substitutions = []
+    unresolved = []
 
-    for user_ingredient in (
-        user_ingredients
-    ):
+    used_recipe_indices = set()
 
-        match = next(
-            (
-                recipe_ingredient
-                for recipe_ingredient
-                in recipe_ingredients
-                if ingredient_direct_match(
-                    recipe_ingredient,
-                    user_ingredient
-                )
-            ),
-            None
+    for user_ingredient in user_ingredients:
+
+        user = canonical_ingredient(
+            user_ingredient
         )
 
-        if match is not None:
+        # -------------------------------------------------
+        # Direct match first
+        # -------------------------------------------------
 
-            matched.append(
-                match
-            )
+        direct_index = None
 
-    return matched
+        for index, recipe_ingredient in enumerate(
+            canonical_recipe
+        ):
 
-
-# =========================================================
-# MISSING RECIPE INGREDIENTS
-# =========================================================
-
-def get_missing_recipe_ingredients(
-    recipe,
-    user_ingredients
-):
-
-    recipe_ingredients = (
-        get_recipe_ingredient_list(
-            recipe
-        )
-    )
-
-    missing = []
-
-    for recipe_ingredient in (
-        recipe_ingredients
-    ):
-
-        found = any(
-            ingredient_direct_match(
-                recipe_ingredient,
-                user_ingredient
-            )
-            for user_ingredient
-            in user_ingredients
-        )
-
-        if not found:
+            if index in used_recipe_indices:
+                continue
 
             if (
                 recipe_ingredient
-                not in missing
+                == user
+            ):
+                direct_index = index
+                break
+
+        if direct_index is not None:
+
+            used_recipe_indices.add(
+                direct_index
+            )
+
+            matched.append(
+                {
+                    "requested": user,
+                    "recipe_ingredient":
+                        canonical_recipe[
+                            direct_index
+                        ],
+                    "type": "exact",
+                    "score": 1.0,
+                }
+            )
+
+            continue
+
+        # -------------------------------------------------
+        # Contextual substitution
+        # -------------------------------------------------
+
+        best_substitution = None
+
+        possible_substitutions = (
+            substitution_map.get(
+                user,
+                []
+            )
+        )
+
+        candidate_lookup = {
+            item["ingredient"]: item
+            for item in possible_substitutions
+        }
+
+        for index, recipe_ingredient in enumerate(
+            canonical_recipe
+        ):
+
+            if index in used_recipe_indices:
+                continue
+
+            candidate = candidate_lookup.get(
+                recipe_ingredient
+            )
+
+            if candidate is None:
+                continue
+
+            if (
+                best_substitution is None
+                or candidate["score"]
+                > best_substitution["score"]
             ):
 
-                missing.append(
-                    recipe_ingredient
-                )
+                best_substitution = {
+                    **candidate,
+                    "recipe_index": index,
+                    "recipe_ingredient":
+                        recipe_ingredient,
+                }
 
-    return missing
+        if best_substitution is not None:
 
+            used_recipe_indices.add(
+                best_substitution[
+                    "recipe_index"
+                ]
+            )
 
-# =========================================================
-# REQUESTED INGREDIENT COVERAGE
-# =========================================================
+            substitutions.append(
+                {
+                    "requested": user,
+                    "recipe_ingredient":
+                        best_substitution[
+                            "recipe_ingredient"
+                        ],
+                    "score":
+                        round(
+                            best_substitution[
+                                "score"
+                            ],
+                            4
+                        ),
+                    "semantic":
+                        round(
+                            best_substitution[
+                                "semantic"
+                            ],
+                            4
+                        ),
+                    "context":
+                        round(
+                            best_substitution[
+                                "context"
+                            ],
+                            4
+                        ),
+                    "lexical":
+                        round(
+                            best_substitution[
+                                "lexical"
+                            ],
+                            4
+                        ),
+                    "type": "contextual_substitution",
+                }
+            )
 
-def calculate_requested_coverage(
-    recipe,
-    user_ingredients
-):
+            continue
 
-    if not user_ingredients:
-
-        return 0.0
-
-    matched = (
-        get_matched_ingredients(
-            recipe,
-            user_ingredients
+        unresolved.append(
+            user
         )
+
+    total_requested = len(
+        user_ingredients
     )
 
-    return float(
+    represented = (
         len(matched)
-        / len(user_ingredients)
+        + len(substitutions)
     )
 
+    coverage = (
+        represented
+        / total_requested
+        if total_requested
+        else 0.0
+    )
+
+    substitution_scores = [
+        item["score"]
+        for item in substitutions
+    ]
+
+    substitution_score = (
+        float(
+            np.mean(
+                substitution_scores
+            )
+        )
+        if substitution_scores
+        else 0.0
+    )
+
+    return {
+        "matched": matched,
+        "substitutions": substitutions,
+        "unresolved": unresolved,
+        "coverage": float(
+            coverage
+        ),
+        "substitution_score": (
+            substitution_score
+        ),
+    }
+
 
 # =========================================================
-# DATASET-DERIVED INGREDIENT IMPORTANCE
+# INGREDIENT IMPORTANCE
 # =========================================================
 
-def parse_importance_signal(
-    recipe
-):
+def parse_importance_signal(recipe):
+    value = recipe.get(
+        "IngredientImportanceSignal",
+        ""
+    )
 
-    if isinstance(
-        recipe,
-        pd.Series
-    ):
-
-        value = recipe.get(
-            "IngredientImportanceSignal",
-            ""
-        )
-
-    elif isinstance(
-        recipe,
-        dict
-    ):
-
-        value = recipe.get(
-            "IngredientImportanceSignal",
-            ""
-        )
-
-    else:
-
+    if pd.isna(value):
         return {}
 
-
-    if value is None:
-
-        return {}
-
-
-    try:
-
-        if pd.isna(value):
-
-            return {}
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        pass
-
-
-    value = str(
-        value
-    ).strip()
-
+    value = str(value).strip()
 
     if not value:
-
         return {}
 
-
-    importance = {}
-
+    result = {}
 
     for item in value.split(","):
 
         item = item.strip()
 
-
         if ":" not in item:
-
             continue
 
-
-        ingredient, score = (
-            item.rsplit(
-                ":",
-                1
-            )
+        ingredient, score = item.rsplit(
+            ":",
+            1
         )
 
-
-        ingredient = (
-            clean_ingredient(
-                ingredient
-            )
+        ingredient = canonical_ingredient(
+            ingredient
         )
-
 
         try:
-
-            score = float(
-                score
-            )
-
-        except (
-            TypeError,
-            ValueError
-        ):
-
+            score = float(score)
+        except Exception:
             continue
 
-
         if ingredient:
+            result[ingredient] = score
 
-            importance[
-                ingredient
-            ] = score
-
-
-    return importance
+    return result
 
 
-def calculate_query_ingredient_importance(
+def calculate_importance_score(
     recipe,
-    user_ingredients
+    fit
 ):
-
-    recipe_ingredients = (
-        get_recipe_ingredient_list(
+    recipe_ingredients = [
+        canonical_ingredient(item)
+        for item in get_recipe_ingredient_list(
             recipe
         )
-    )
+    ]
+
+    recipe_ingredients = [
+        item
+        for item in recipe_ingredients
+        if item
+    ]
 
     if not recipe_ingredients:
-
         return 0.0
 
-
-    signal = (
-        parse_importance_signal(
-            recipe
-        )
+    importance = parse_importance_signal(
+        recipe
     )
 
+    values = []
 
-    matched_scores = []
+    for match in fit["matched"]:
 
-
-    for user_ingredient in (
-        user_ingredients
-    ):
-
-        best = 0.0
-
-
-        for recipe_ingredient in (
-            recipe_ingredients
-        ):
-
-            if ingredient_direct_match(
-                recipe_ingredient,
-                user_ingredient
-            ):
-
-                best = max(
-                    best,
-                    signal.get(
-                        recipe_ingredient,
-                        0.0
-                    )
-                )
-
-
-        matched_scores.append(
-            best
+        value = importance.get(
+            match["recipe_ingredient"],
+            0.0
         )
 
+        if value > 0:
+            values.append(value)
 
-    if not matched_scores:
+    for substitution in fit[
+        "substitutions"
+    ]:
 
+        value = importance.get(
+            substitution["recipe_ingredient"],
+            0.0
+        )
+
+        if value > 0:
+            values.append(
+                value
+                * substitution["score"]
+            )
+
+    if not values:
         return 0.0
 
-
-    all_scores = [
-        signal.get(
-            ingredient,
+    total_dataset_importance = sum(
+        max(
+            safe_float(
+                importance.get(
+                    ingredient,
+                    0.0
+                )
+            ),
             0.0
         )
         for ingredient
         in recipe_ingredients
-    ]
-
-
-    total = sum(
-        all_scores
     )
 
-
-    if total <= 0:
-
+    if total_dataset_importance <= 0:
         return float(
-            len(matched_scores)
-            / max(
-                len(recipe_ingredients),
-                1
-            )
+            np.mean(values)
         )
-
 
     return float(
         np.clip(
-            sum(matched_scores)
-            / total,
+            sum(values)
+            / total_dataset_importance,
             0.0,
             1.0
         )
@@ -1187,48 +1232,83 @@ def calculate_query_ingredient_importance(
 
 def calculate_feasibility(
     recipe,
-    user_ingredients
+    fit
 ):
-
-    recipe_ingredients = (
-        get_recipe_ingredient_list(
+    recipe_ingredients = [
+        canonical_ingredient(item)
+        for item in get_recipe_ingredient_list(
             recipe
         )
-    )
+    ]
+
+    recipe_ingredients = [
+        item
+        for item in recipe_ingredients
+        if item
+    ]
 
     if not recipe_ingredients:
-
         return 0.0
 
+    represented_recipe_ingredients = set()
 
-    matched = 0
+    for match in fit["matched"]:
+        represented_recipe_ingredients.add(
+            match["recipe_ingredient"]
+        )
 
+    for substitution in fit[
+        "substitutions"
+    ]:
+        represented_recipe_ingredients.add(
+            substitution[
+                "recipe_ingredient"
+            ]
+        )
 
-    for recipe_ingredient in (
-        recipe_ingredients
-    ):
+    represented_count = len(
+        represented_recipe_ingredients
+    )
 
-        if any(
-            ingredient_direct_match(
-                recipe_ingredient,
-                user_ingredient
-            )
-            for user_ingredient
-            in user_ingredients
-        ):
-
-            matched += 1
-
-
-    score = (
-        matched
+    recipe_coverage = (
+        represented_count
         / len(recipe_ingredients)
     )
 
+    requested_coverage = fit[
+        "coverage"
+    ]
+
+    substitution_penalty = (
+        fit["substitution_score"]
+        * (
+            len(
+                fit["substitutions"]
+            )
+            / max(
+                len(
+                    fit["matched"]
+                )
+                + len(
+                    fit["substitutions"]
+                ),
+                1
+            )
+        )
+    )
+
+    feasibility = (
+        0.55 * recipe_coverage
+        + 0.35 * requested_coverage
+        + 0.10 * (
+            1.0
+            - substitution_penalty
+        )
+    )
 
     return float(
         np.clip(
-            score,
+            feasibility,
             0.0,
             1.0
         )
@@ -1236,850 +1316,383 @@ def calculate_feasibility(
 
 
 # =========================================================
-# NORMALIZATION
+# SEMANTIC RECIPE SIMILARITY
 # =========================================================
 
-def min_max_normalize(
-    scores
-):
-
-    scores = np.asarray(
-        scores,
-        dtype=float
-    )
-
-
-    if len(scores) == 0:
-
-        return scores
-
-
-    minimum = np.min(
-        scores
-    )
-
-    maximum = np.max(
-        scores
-    )
-
-
-    if (
-        maximum - minimum
-        < 1e-12
-    ):
-
-        return np.ones_like(
-            scores
-        )
-
-
-    return (
-        scores - minimum
-    ) / (
-        maximum - minimum
-    )
-
-
-# =========================================================
-# TF-IDF SIMILARITY
-# =========================================================
-
-def calculate_tfidf_scores(
+def calculate_recipe_semantic_scores(
     user_ingredients,
-    candidate_indices
+    recipe_texts
 ):
-
     user_text = ", ".join(
         user_ingredients
     )
 
-
-    user_vector = (
-        vectorizer.transform(
-            [user_text]
-        )
-    )
-
-
-    candidate_matrix = (
-        full_tfidf_matrix[
-            candidate_indices
-        ]
-    )
-
-
-    scores = cosine_similarity(
-        user_vector,
-        candidate_matrix
+    user_embedding = semantic_model.encode(
+        [user_text],
+        convert_to_numpy=True,
+        normalize_embeddings=True
     )[0]
 
-
-    return np.asarray(
-        scores,
-        dtype=float
+    recipe_embeddings = semantic_model.encode(
+        recipe_texts,
+        batch_size=64,
+        show_progress_bar=False,
+        convert_to_numpy=True,
+        normalize_embeddings=True
     )
 
-
-# =========================================================
-# SEMANTIC INGREDIENT SIMILARITY
-# =========================================================
-
-def calculate_semantic_scores(
-    user_ingredients,
-    candidate_indices
-):
-
-    user_text = ", ".join(
-        user_ingredients
-    )
-
-
-    user_embedding = (
-        semantic_model.encode(
-            [user_text],
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False
-        )[0]
-    )
-
-
-    recipe_texts = []
-
-
-    for index in (
-        candidate_indices
-    ):
-
-        recipe = (
-            full_recipes.iloc[
-                int(index)
-            ]
-        )
-
-
-        recipe_texts.append(
-            ", ".join(
-                get_recipe_ingredient_list(
-                    recipe
-                )
-            )
-        )
-
-
-    if not recipe_texts:
-
-        return np.array(
-            [],
-            dtype=float
-        )
-
-
-    embeddings = (
-        semantic_model.encode(
-            recipe_texts,
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False
-        )
-    )
-
-
-    scores = np.dot(
-        embeddings,
+    return np.dot(
+        recipe_embeddings,
         user_embedding
     )
 
 
-    return np.asarray(
-        scores,
-        dtype=float
-    )
-
-
 # =========================================================
-# COOKING PROCESS SIMILARITY
+# PROCESS SIMILARITY
 # =========================================================
 
 def calculate_process_scores(
     user_ingredients,
-    candidate_indices
+    instruction_texts
 ):
-
     user_text = ", ".join(
         user_ingredients
     )
 
+    user_embedding = semantic_model.encode(
+        [user_text],
+        convert_to_numpy=True,
+        normalize_embeddings=True
+    )[0]
 
-    user_embedding = (
-        semantic_model.encode(
-            [user_text],
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False
-        )[0]
+    safe_instructions = [
+        text if text else "cooking recipe"
+        for text in instruction_texts
+    ]
+
+    process_embeddings = semantic_model.encode(
+        safe_instructions,
+        batch_size=64,
+        show_progress_bar=False,
+        convert_to_numpy=True,
+        normalize_embeddings=True
     )
 
-
-    instruction_texts = []
-
-
-    for index in (
-        candidate_indices
-    ):
-
-        recipe = (
-            full_recipes.iloc[
-                int(index)
-            ]
-        )
-
-
-        instruction = recipe.get(
-            "ProcessedInstructions",
-            ""
-        )
-
-
-        if (
-            instruction is None
-            or pd.isna(instruction)
-            or not str(
-                instruction
-            ).strip()
-        ):
-
-            instruction = recipe.get(
-                "TranslatedInstructions",
-                ""
-            )
-
-
-        if (
-            instruction is None
-            or pd.isna(instruction)
-        ):
-
-            instruction = ""
-
-
-        instruction_texts.append(
-            str(
-                instruction
-            )
-        )
-
-
-    if not instruction_texts:
-
-        return np.array(
-            [],
-            dtype=float
-        )
-
-
-    embeddings = (
-        semantic_model.encode(
-            instruction_texts,
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False
-        )
-    )
-
-
-    scores = np.dot(
-        embeddings,
+    return np.dot(
+        process_embeddings,
         user_embedding
     )
 
 
-    return np.asarray(
-        scores,
-        dtype=float
-    )
-
-
 # =========================================================
-# INGREDIENT INTELLIGENCE
+# ROLE ESTIMATION
 # =========================================================
 
 def build_ingredient_intelligence(
     recipe,
+    fit,
     user_ingredients
 ):
-
-    ingredients = (
-        get_recipe_ingredient_list(
+    recipe_ingredients = [
+        canonical_ingredient(item)
+        for item in get_recipe_ingredient_list(
             recipe
         )
+    ]
+
+    recipe_ingredients = [
+        item
+        for item in recipe_ingredients
+        if item
+    ]
+
+    importance = parse_importance_signal(
+        recipe
     )
 
+    raw_scores = []
 
-    signal = (
-        parse_importance_signal(
-            recipe
-        )
-    )
+    for ingredient in recipe_ingredients:
 
-
-    values = np.array(
-        [
-            signal.get(
+        score = safe_float(
+            importance.get(
                 ingredient,
                 0.0
             )
-            for ingredient
-            in ingredients
-        ],
-        dtype=float
-    )
+        )
 
+        if score <= 0:
 
-    if (
-        len(values)
-        and np.max(values)
-        > np.min(values)
-    ):
+            frequency = (
+                ingredient_recipe_frequency.get(
+                    ingredient,
+                    1
+                )
+            )
 
-        normalized = (
-            values
-            - np.min(values)
-        ) / (
-            np.max(values)
-            - np.min(values)
+            score = 1.0 / max(
+                frequency,
+                1
+            )
+
+        raw_scores.append(
+            score
+        )
+
+    if raw_scores:
+
+        percentile_values = np.argsort(
+            np.argsort(
+                raw_scores
+            )
+        ) / max(
+            len(raw_scores) - 1,
+            1
         )
 
     else:
+        percentile_values = []
 
-        normalized = np.ones(
-            len(values),
-            dtype=float
+    available_recipe_ingredients = set()
+
+    for match in fit["matched"]:
+        available_recipe_ingredients.add(
+            match["recipe_ingredient"]
         )
 
+    for substitution in fit[
+        "substitutions"
+    ]:
+        available_recipe_ingredients.add(
+            substitution[
+                "recipe_ingredient"
+            ]
+        )
 
-    rows = []
+    result = []
 
-
-    for ingredient, score in zip(
-        ingredients,
-        normalized
+    for index, ingredient in enumerate(
+        recipe_ingredients
     ):
 
-        available = any(
-            ingredient_direct_match(
-                ingredient,
-                user
+        percentile = (
+            float(
+                percentile_values[index]
             )
-            for user in user_ingredients
+            if len(percentile_values)
+            else 0.5
         )
 
-
-        if score >= 0.80:
-
+        if percentile >= 0.80:
             role = "Core"
-
-        elif score >= 0.55:
-
+        elif percentile >= 0.60:
             role = "Major"
-
-        elif score >= 0.30:
-
+        elif percentile >= 0.35:
             role = "Supporting"
-
-        elif score >= 0.12:
-
+        elif percentile >= 0.15:
             role = "Seasoning"
-
         else:
-
             role = "Minor"
 
-
-        rows.append(
+        result.append(
             {
-                "ingredient":
-                    ingredient,
-
-                "role":
-                    role,
-
+                "ingredient": ingredient,
+                "role": role,
                 "available":
-                    bool(available),
-
-                "importance":
-                    round(
-                        float(score),
-                        4
+                    ingredient
+                    in available_recipe_ingredients,
+                "dataset_frequency":
+                    int(
+                        ingredient_recipe_frequency.get(
+                            ingredient,
+                            0
+                        )
                     ),
             }
         )
 
-
-    return rows
+    return result
 
 
 # =========================================================
-# RECIPE DETAIL BUILDER
+# EXPLANATION GENERATION
 # =========================================================
 
-def _build_recipe_detail(
-    recipe,
-    recipe_id=None,
-    user_ingredients=None
+def build_explanation(
+    fit,
+    semantic_score,
+    process_score,
+    feasibility_score,
+    recipe
 ):
+    exact_count = len(
+        fit["matched"]
+    )
 
-    if user_ingredients is None:
+    substitution_count = len(
+        fit["substitutions"]
+    )
 
-        user_ingredients = []
-
-
-    user_ingredients = (
-        prepare_user_ingredients(
-            user_ingredients
+    requested_count = (
+        exact_count
+        + substitution_count
+        + len(
+            fit["unresolved"]
         )
     )
 
+    if requested_count == 0:
+        return "No ingredient evidence was available."
 
-    ingredients = (
-        get_recipe_ingredient_list(
-            recipe
+    parts = []
+
+    if exact_count:
+
+        parts.append(
+            f"{exact_count} requested "
+            f"ingredient"
+            f"{'s' if exact_count != 1 else ''} "
+            f"matched directly"
         )
-    )
 
+    if substitution_count:
 
-    matched = (
-        get_matched_ingredients(
-            recipe,
-            user_ingredients
-        )
-    )
+        substitution_text = []
 
+        for item in fit[
+            "substitutions"
+        ][:2]:
 
-    missing = (
-        get_missing_recipe_ingredients(
-            recipe,
-            user_ingredients
-        )
-    )
-
-
-    coverage = (
-        calculate_requested_coverage(
-            recipe,
-            user_ingredients
-        )
-    )
-
-
-    feasibility = (
-        calculate_feasibility(
-            recipe,
-            user_ingredients
-        )
-    )
-
-
-    # =====================================================
-    # TIME
-    # =====================================================
-
-    time_value = recipe.get(
-        "TotalTimeInMins",
-        None
-    )
-
-
-    try:
-
-        if pd.isna(
-            time_value
-        ):
-
-            time_value = None
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        pass
-
-
-    if time_value is not None:
-
-        try:
-
-            time_value = int(
-                time_value
+            substitution_text.append(
+                f"{item['requested']} → "
+                f"{item['recipe_ingredient']}"
             )
 
-        except (
-            TypeError,
-            ValueError
-        ):
-
-            pass
-
-
-    # =====================================================
-    # INSTRUCTIONS
-    #
-    # PRIMARY:
-    # TranslatedInstructions
-    #
-    # FALLBACK:
-    # ProcessedInstructions
-    # =====================================================
-
-    instructions = recipe.get(
-        "TranslatedInstructions",
-        ""
-    )
-
-
-    if (
-        instructions is None
-        or pd.isna(instructions)
-        or not str(
-            instructions
-        ).strip()
-    ):
-
-        instructions = recipe.get(
-            "ProcessedInstructions",
-            ""
-        )
-
-
-    if (
-        instructions is None
-        or pd.isna(instructions)
-    ):
-
-        instructions = ""
-
-
-    instructions = str(
-        instructions
-    ).strip()
-
-
-    # =====================================================
-    # URL
-    # =====================================================
-
-    url = recipe.get(
-        "URL",
-        ""
-    )
-
-
-    if (
-        url is None
-        or pd.isna(url)
-    ):
-
-        url = ""
-
-
-    # =====================================================
-    # IMAGE
-    # =====================================================
-
-    image_url = recipe.get(
-        "image-url",
-        ""
-    )
-
-
-    if (
-        image_url is None
-        or pd.isna(image_url)
-    ):
-
-        image_url = ""
-
-
-    # =====================================================
-    # INGREDIENT COUNT
-    # =====================================================
-
-    ingredient_count = len(
-        ingredients
-    )
-
-
-    # =====================================================
-    # WHY THIS RECIPE
-    # =====================================================
-
-    if user_ingredients:
-
-        if (
-            coverage >= 1.0
-        ):
-
-            if missing:
-
-                why_this_recipe = (
-                    "All requested ingredients "
-                    "are present. "
-                    f"{len(missing)} additional "
-                    "ingredient(s) are needed "
-                    "to complete the recipe."
-                )
-
-            else:
-
-                why_this_recipe = (
-                    "All requested ingredients "
-                    "are present and no "
-                    "additional recipe ingredients "
-                    "are missing."
-                )
-
-        else:
-
-            why_this_recipe = (
-                "This recipe does not contain "
-                "every requested ingredient."
+        parts.append(
+            "contextual substitution used: "
+            + ", ".join(
+                substitution_text
             )
-
-    else:
-
-        why_this_recipe = (
-            "Recipe from the complete "
-            "recipe collection."
         )
 
+    if semantic_score >= 0.65:
 
-    # =====================================================
-    # FINAL OBJECT
-    # =====================================================
+        parts.append(
+            "the ingredient profile has "
+            "strong semantic alignment"
+        )
 
-    result = {
+    elif semantic_score >= 0.45:
 
-        "id":
-            (
-                int(recipe_id)
-                if recipe_id is not None
-                else None
-            ),
+        parts.append(
+            "the ingredient profile has "
+            "meaningful semantic alignment"
+        )
 
-        "recipe_name":
-            str(
-                recipe.get(
-                    "TranslatedRecipeName",
-                    "Untitled Recipe"
-                )
-            ),
+    if process_score >= 0.55:
 
-        "cuisine":
-            str(
-                recipe.get(
-                    "Cuisine",
-                    "Cuisine not specified"
-                )
-            ),
+        parts.append(
+            "its cooking instructions are "
+            "compatible with the ingredient query"
+        )
 
-        "time":
-            time_value,
+    if feasibility_score >= 0.45:
 
-        "ingredients":
-            ingredients,
+        parts.append(
+            "the available ingredients cover "
+            "a substantial portion of the recipe"
+        )
 
-        "processed_ingredients":
-            str(
-                recipe.get(
-                    "ProcessedIngredients",
-                    ""
-                )
-                or ""
-            ),
+    if not parts:
 
-        "instructions":
-            instructions,
+        parts.append(
+            "the recipe was retained because "
+            "the requested ingredients were "
+            "represented in its ingredient profile"
+        )
 
-        "url":
-            str(url),
-
-        "image_url":
-            str(image_url),
-
-        "ingredient_count":
-            ingredient_count,
-
-        "matched_ingredients":
-            matched,
-
-        "missing_ingredients":
-            missing,
-
-        "coverage":
-            round(
-                float(coverage),
-                4
-            ),
-
-        "feasibility":
-            round(
-                float(feasibility),
-                4
-            ),
-
-        "ingredient_intelligence":
-            build_ingredient_intelligence(
-                recipe,
-                user_ingredients
-            ),
-
-        "ingredient_roles":
-            {},
-
-        "why_this_recipe":
-            why_this_recipe,
-    }
-
-
-    return python_value(
-        result
+    explanation = (
+        "; ".join(parts)
+        + "."
     )
 
+    return explanation
 
-# =========================================================
-# PUBLIC BUILD RECIPE ANALYSIS
-#
-# This function intentionally accepts BOTH:
-#
-#     build_recipe_analysis(42)
-#
-# and:
-#
-#     build_recipe_analysis(row, 42)
-#
-# so the Flask app can safely use either form.
-# =========================================================
 
-def build_recipe_analysis(
-    recipe_or_id,
-    user_ingredients=None,
-    recipe_id=None
+def build_counterfactual_analysis(
+    fit
 ):
+    """
+    Describes the minimal substitutions that
+    enabled a recipe to satisfy the query.
+    """
 
-    # -----------------------------------------------------
-    # Case 1:
-    #
-    # build_recipe_analysis(42)
-    # -----------------------------------------------------
-
-    if isinstance(
-        recipe_or_id,
-        (int, np.integer)
-    ):
-
-        index = int(
-            recipe_or_id
+    if not fit["substitutions"]:
+        return (
+            "No substitution was required. "
+            "All requested ingredients were represented "
+            "by direct ingredient matches."
         )
 
+    mappings = []
 
-        if (
-            index < 0
-            or index >= len(
-                full_recipes
-            )
-        ):
+    for item in fit[
+        "substitutions"
+    ]:
 
-            return None
-
-
-        recipe = (
-            full_recipes.iloc[
-                index
-            ]
+        mappings.append(
+            f"{item['requested']} "
+            f"can be represented by "
+            f"{item['recipe_ingredient']}"
         )
 
-
-        return _build_recipe_detail(
-            recipe,
-            recipe_id=index,
-            user_ingredients=(
-                user_ingredients
-                or []
-            )
+    return (
+        "Contextual substitution reduced the "
+        "ingredient vocabulary mismatch: "
+        + "; ".join(
+            mappings
         )
-
-
-    # -----------------------------------------------------
-    # Case 2:
-    #
-    # build_recipe_analysis(row, 42)
-    #
-    # -----------------------------------------------------
-
-    if isinstance(
-        recipe_or_id,
-        pd.Series
-    ):
-
-        if recipe_id is None:
-
-            try:
-
-                recipe_id = int(
-                    recipe_or_id.name
-                )
-
-            except (
-                TypeError,
-                ValueError
-            ):
-
-                recipe_id = None
-
-
-        return _build_recipe_detail(
-            recipe_or_id,
-            recipe_id=recipe_id,
-            user_ingredients=(
-                user_ingredients
-                or []
-            )
-        )
-
-
-    # -----------------------------------------------------
-    # Case 3:
-    #
-    # dictionary
-    # -----------------------------------------------------
-
-    if isinstance(
-        recipe_or_id,
-        dict
-    ):
-
-        return _build_recipe_detail(
-            recipe_or_id,
-            recipe_id=recipe_id,
-            user_ingredients=(
-                user_ingredients
-                or []
-            )
-        )
-
-
-    return None
+        + "."
+    )
 
 
 # =========================================================
-# RECOMMENDATION SYSTEM
+# RECOMMEND RECIPES
 # =========================================================
 
 def recommend_recipes(
     user_ingredients,
     top_n=5
 ):
+    """
+    Main recommendation pipeline.
+
+    Pipeline:
+
+        User ingredients
+              ↓
+        Normalization
+              ↓
+        Exact matching
+              ↓
+        Contextual substitution
+              ↓
+        Full 5,938-recipe eligibility
+              ↓
+        TF-IDF candidate ranking
+              ↓
+        Semantic ranking
+              ↓
+        Process compatibility
+              ↓
+        Ingredient importance
+              ↓
+        Feasibility
+              ↓
+        Final weighted ranking
+              ↓
+        Explanation
+    """
 
     user_ingredients = (
         prepare_user_ingredients(
@@ -2087,1008 +1700,819 @@ def recommend_recipes(
         )
     )
 
-
     if not user_ingredients:
-
         return []
 
-
-    try:
-
-        top_n = int(
-            top_n
-        )
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        top_n = 5
-
-
-    top_n = max(
-        1,
-        min(
-            top_n,
-            20
-        )
+    print(
+        "\nRecommendation query:",
+        ", ".join(user_ingredients)
     )
-
-
-    # =====================================================
-    # STEP 1
-    #
-    # HARD INGREDIENT FILTER
-    #
-    # Scan ALL 5,938 recipes.
-    #
-    # This is important.
-    #
-    # We do NOT first ask KNN for 100 and then filter,
-    # because a valid strict recipe could be outside the
-    # KNN top 100.
-    # =====================================================
-
-    feasible_indices = []
-
-
-    for index in range(
-        len(full_recipes)
-    ):
-
-        recipe = (
-            full_recipes.iloc[
-                index
-            ]
-        )
-
-
-        if recipe_contains_all_ingredients(
-            recipe,
-            user_ingredients
-        ):
-
-            feasible_indices.append(
-                index
-            )
-
-
-    if not feasible_indices:
-
-        return []
-
-
-    # =====================================================
-    # STEP 2
-    #
-    # TF-IDF SCORE
-    # =====================================================
-
-    tfidf_scores_all = (
-        calculate_tfidf_scores(
-            user_ingredients,
-            feasible_indices
-        )
-    )
-
-
-    # Highest TF-IDF candidates first.
-    tfidf_order = np.argsort(
-        tfidf_scores_all
-    )[::-1]
-
 
     # -----------------------------------------------------
-    # Semantic/process models are expensive.
-    #
-    # The hard filter already considered every recipe.
-    # We now use the strongest TF-IDF feasible candidates
-    # as the re-ranking pool.
+    # STEP 1
+    # Build substitution candidates
+    # -----------------------------------------------------
+
+    substitution_map = (
+        build_substitution_candidates(
+            user_ingredients
+        )
+    )
+
+    # -----------------------------------------------------
+    # STEP 2
+    # Full-dataset eligibility
+    # -----------------------------------------------------
+
+    eligible_records = []
+
+    for index, recipe in recipes.iterrows():
+
+        recipe_ingredients = (
+            recipe["_runtime_ingredients"]
+        )
+
+        if not recipe_ingredients:
+            continue
+
+        fit = analyze_recipe_fit(
+            recipe_ingredients,
+            user_ingredients,
+            substitution_map
+        )
+
+        if fit["coverage"] < 1.0:
+            continue
+
+        eligible_records.append(
+            {
+                "index": index,
+                "recipe": recipe,
+                "fit": fit,
+            }
+        )
+
+    print(
+        "Eligible recipes:",
+        len(eligible_records)
+    )
+
+    if not eligible_records:
+        return []
+
+    # -----------------------------------------------------
+    # STEP 3
+    # TF-IDF over complete dataset
+    # -----------------------------------------------------
+
+    user_text = ", ".join(
+        user_ingredients
+    )
+
+    user_vector = vectorizer.transform(
+        [user_text]
+    )
+
+    recipe_texts = [
+        ", ".join(
+            record["recipe"][
+                "_runtime_ingredients"
+            ]
+        )
+        for record in eligible_records
+    ]
+
+    recipe_vectors = vectorizer.transform(
+        recipe_texts
+    )
+
+    tfidf_scores = cosine_similarity(
+        user_vector,
+        recipe_vectors
+    )[0]
+
+    # -----------------------------------------------------
+    # STEP 4
+    # Select ranking pool
     # -----------------------------------------------------
 
     ranking_pool_size = min(
-        max(
-            80,
-            top_n * 12
-        ),
-        len(feasible_indices)
+        TOP_RANKING_POOL,
+        len(eligible_records)
     )
 
+    pool_positions = np.argsort(
+        -tfidf_scores
+    )[:ranking_pool_size]
 
-    selected_positions = (
-        tfidf_order[
-            :ranking_pool_size
-        ]
-    )
-
-
-    candidate_indices = [
-        feasible_indices[
-            int(position)
-        ]
-        for position
-        in selected_positions
+    pool_records = [
+        eligible_records[position]
+        for position in pool_positions
     ]
 
+    pool_tfidf = [
+        float(
+            tfidf_scores[position]
+        )
+        for position in pool_positions
+    ]
 
-    tfidf_scores = np.asarray(
-        [
-            tfidf_scores_all[
-                int(position)
+    # -----------------------------------------------------
+    # STEP 5
+    # Semantic similarity
+    # -----------------------------------------------------
+
+    semantic_recipe_texts = [
+        ", ".join(
+            record["recipe"][
+                "_runtime_ingredients"
             ]
-            for position
-            in selected_positions
-        ],
-        dtype=float
-    )
-
-
-    # =====================================================
-    # STEP 3
-    #
-    # SEMANTIC INGREDIENT SIMILARITY
-    # =====================================================
+        )
+        for record in pool_records
+    ]
 
     semantic_scores = (
-        calculate_semantic_scores(
+        calculate_recipe_semantic_scores(
             user_ingredients,
-            candidate_indices
+            semantic_recipe_texts
         )
     )
 
+    # -----------------------------------------------------
+    # STEP 6
+    # Process similarity
+    # -----------------------------------------------------
 
-    # =====================================================
-    # STEP 4
-    #
-    # COOKING PROCESS SIMILARITY
-    # =====================================================
+    instruction_texts = []
+
+    for record in pool_records:
+
+        recipe = record["recipe"]
+
+        instructions = recipe.get(
+            "ProcessedInstructions",
+            recipe.get(
+                "TranslatedInstructions",
+                ""
+            )
+        )
+
+        if pd.isna(instructions):
+            instructions = ""
+
+        instruction_texts.append(
+            str(instructions)
+        )
 
     process_scores = (
         calculate_process_scores(
             user_ingredients,
-            candidate_indices
+            instruction_texts
         )
     )
 
-
-    # =====================================================
-    # STEP 5
-    #
-    # INGREDIENT IMPORTANCE
-    # =====================================================
-
-    importance_scores = np.asarray(
-        [
-            calculate_query_ingredient_importance(
-                full_recipes.iloc[
-                    int(index)
-                ],
-                user_ingredients
-            )
-            for index
-            in candidate_indices
-        ],
-        dtype=float
-    )
-
-
-    # =====================================================
-    # STEP 6
-    #
-    # FEASIBILITY
-    # =====================================================
-
-    feasibility_scores = np.asarray(
-        [
-            calculate_feasibility(
-                full_recipes.iloc[
-                    int(index)
-                ],
-                user_ingredients
-            )
-            for index
-            in candidate_indices
-        ],
-        dtype=float
-    )
-
-
-    # =====================================================
+    # -----------------------------------------------------
     # STEP 7
-    #
-    # NORMALIZATION
-    # =====================================================
+    # Calculate remaining signals
+    # -----------------------------------------------------
 
-    tfidf_norm = (
+    raw_importance = []
+    raw_feasibility = []
+    raw_substitution = []
+
+    detailed_results = []
+
+    for position, record in enumerate(
+        pool_records
+    ):
+
+        recipe = record["recipe"]
+        fit = record["fit"]
+
+        importance_score = (
+            calculate_importance_score(
+                recipe,
+                fit
+            )
+        )
+
+        feasibility_score = (
+            calculate_feasibility(
+                recipe,
+                fit
+            )
+        )
+
+        substitution_score = (
+            fit[
+                "substitution_score"
+            ]
+        )
+
+        raw_importance.append(
+            importance_score
+        )
+
+        raw_feasibility.append(
+            feasibility_score
+        )
+
+        raw_substitution.append(
+            substitution_score
+        )
+
+        detailed_results.append(
+            {
+                "record": record,
+                "tfidf": float(
+                    pool_tfidf[position]
+                ),
+                "semantic": float(
+                    max(
+                        0.0,
+                        semantic_scores[
+                            position
+                        ]
+                    )
+                ),
+                "process": float(
+                    max(
+                        0.0,
+                        process_scores[
+                            position
+                        ]
+                    )
+                ),
+                "importance": float(
+                    importance_score
+                ),
+                "feasibility": float(
+                    feasibility_score
+                ),
+                "substitution": float(
+                    substitution_score
+                ),
+            }
+        )
+
+    # -----------------------------------------------------
+    # STEP 8
+    # Normalize candidate-relative signals
+    # -----------------------------------------------------
+
+    normalized_importance = (
         min_max_normalize(
-            tfidf_scores
+            raw_importance
         )
     )
 
-
-    semantic_norm = (
+    normalized_process = (
         min_max_normalize(
-            semantic_scores
+            [
+                item["process"]
+                for item
+                in detailed_results
+            ]
         )
     )
 
-
-    importance_norm = (
-        min_max_normalize(
-            importance_scores
-        )
-    )
-
-
-    process_norm = (
-        min_max_normalize(
-            process_scores
-        )
-    )
-
-
-    # Feasibility already has an absolute [0,1] meaning.
-    feasibility_norm = np.clip(
-        feasibility_scores,
+    # Feasibility and substitution retain
+    # absolute meaning.
+    normalized_feasibility = np.clip(
+        np.asarray(
+            raw_feasibility,
+            dtype=float
+        ),
         0.0,
         1.0
     )
 
-
-    # =====================================================
-    # STEP 8
-    #
-    # FINAL WEIGHTED SCORE
-    #
-    # TF-IDF                35%
-    # Semantic              30%
-    # Importance            15%
-    # Process               10%
-    # Feasibility           10%
-    # =====================================================
-
-    combined_scores = (
-        0.35 * tfidf_norm
-        + 0.30 * semantic_norm
-        + 0.15 * importance_norm
-        + 0.10 * process_norm
-        + 0.10 * feasibility_norm
+    normalized_substitution = np.clip(
+        np.asarray(
+            raw_substitution,
+            dtype=float
+        ),
+        0.0,
+        1.0
     )
 
-
-    # =====================================================
+    # -----------------------------------------------------
     # STEP 9
-    #
-    # FINAL RANKING
-    # =====================================================
+    # Final ranking
+    # -----------------------------------------------------
 
-    ranked_positions = (
-        np.argsort(
-            combined_scores
-        )[::-1]
-    )
-
-
-    final_results = []
-
-
-    for position in (
-        ranked_positions[
-            :top_n
-        ]
+    for position, result in enumerate(
+        detailed_results
     ):
 
-        position = int(
-            position
-        )
+        combined_score = (
+            RANKING_WEIGHTS["tfidf"]
+            * result["tfidf"]
 
+            +
 
-        recipe_id = int(
-            candidate_indices[
+            RANKING_WEIGHTS["semantic"]
+            * result["semantic"]
+
+            +
+
+            RANKING_WEIGHTS["importance"]
+            * normalized_importance[
+                position
+            ]
+
+            +
+
+            RANKING_WEIGHTS["process"]
+            * normalized_process[
+                position
+            ]
+
+            +
+
+            RANKING_WEIGHTS["feasibility"]
+            * normalized_feasibility[
+                position
+            ]
+
+            +
+
+            RANKING_WEIGHTS["substitution"]
+            * normalized_substitution[
                 position
             ]
         )
 
-
-        recipe = (
-            full_recipes.iloc[
-                recipe_id
+        result[
+            "importance_normalized"
+        ] = float(
+            normalized_importance[
+                position
             ]
         )
 
-
-        analysis = (
-            _build_recipe_detail(
-                recipe,
-                recipe_id=recipe_id,
-                user_ingredients=user_ingredients
-            )
+        result[
+            "process_normalized"
+        ] = float(
+            normalized_process[
+                position
+            ]
         )
 
-
-        analysis[
-            "tfidf_similarity"
-        ] = round(
-            float(
-                tfidf_scores[
-                    position
-                ]
-            ),
-            4
+        result[
+            "combined"
+        ] = float(
+            combined_score
         )
 
+    detailed_results.sort(
+        key=lambda item: item["combined"],
+        reverse=True
+    )
 
-        analysis[
-            "semantic_similarity"
-        ] = round(
-            float(
-                semantic_scores[
-                    position
-                ]
-            ),
-            4
-        )
+    # -----------------------------------------------------
+    # STEP 10
+    # Format output
+    # -----------------------------------------------------
 
+    final_results = []
 
-        analysis[
-            "importance_score"
-        ] = round(
-            float(
-                importance_norm[
-                    position
-                ]
-            ),
-            4
-        )
-
-
-        analysis[
-            "process_score"
-        ] = round(
-            float(
-                process_norm[
-                    position
-                ]
-            ),
-            4
-        )
-
-
-        analysis[
-            "feasibility_score"
-        ] = round(
-            float(
-                feasibility_scores[
-                    position
-                ]
-            ),
-            4
-        )
-
-
-        analysis[
-            "combined_similarity"
-        ] = round(
-            float(
-                combined_scores[
-                    position
-                ]
-            ),
-            4
-        )
-
-
-        final_results.append(
-            python_value(
-                analysis
-            )
-        )
-
-
-    return final_results
-
-
-# =========================================================
-# SINGLE RECIPE LOOKUP
-# =========================================================
-
-def get_recipe_by_id(
-    recipe_id
-):
-
-    try:
-
-        recipe_id = int(
-            recipe_id
-        )
-
-    except (
-        TypeError,
-        ValueError
+    for rank, result in enumerate(
+        detailed_results[:top_n],
+        start=1
     ):
 
-        return None
-
-
-    if (
-        recipe_id < 0
-        or recipe_id >= len(
-            full_recipes
-        )
-    ):
-
-        return None
-
-
-    recipe = (
-        full_recipes.iloc[
-            recipe_id
+        record = result[
+            "record"
         ]
-    )
 
+        recipe = record[
+            "recipe"
+        ]
 
-    result = (
-        _build_recipe_detail(
-            recipe,
-            recipe_id=recipe_id,
-            user_ingredients=[]
-        )
-    )
+        fit = record[
+            "fit"
+        ]
 
-
-    return python_value(
-        result
-    )
-
-
-# =========================================================
-# COMPLETE RECIPE LIBRARY
-# =========================================================
-
-def get_all_recipes():
-
-    results = []
-
-
-    for index in range(
-        len(full_recipes)
-    ):
-
-        recipe = (
-            full_recipes.iloc[
-                index
-            ]
+        recipe_name = recipe.get(
+            "TranslatedRecipeName",
+            "Untitled Recipe"
         )
 
-
-        ingredients = (
-            get_recipe_ingredient_list(
-                recipe
-            )
+        cuisine = recipe.get(
+            "Cuisine",
+            "Cuisine not specified"
         )
 
-
-        time_value = recipe.get(
+        time = recipe.get(
             "TotalTimeInMins",
             None
         )
 
+        if pd.isna(time):
+            time = None
 
-        try:
-
-            if pd.isna(
-                time_value
-            ):
-
-                time_value = None
-
-        except (
-            TypeError,
-            ValueError
-        ):
-
-            pass
-
-
-        if time_value is not None:
-
-            try:
-
-                time_value = int(
-                    time_value
-                )
-
-            except (
-                TypeError,
-                ValueError
-            ):
-
-                pass
-
-
-        result = {
-
-            "id":
-                int(index),
-
-            "recipe_name":
-                str(
-                    recipe.get(
-                        "TranslatedRecipeName",
-                        "Untitled Recipe"
-                    )
-                ),
-
-            "cuisine":
-                str(
-                    recipe.get(
-                        "Cuisine",
-                        "Cuisine not specified"
-                    )
-                ),
-
-            "time":
-                time_value,
-
-            "ingredients":
-                ingredients,
-
-            "ingredient_count":
-                len(ingredients),
-        }
-
-
-        results.append(
-            python_value(
-                result
+        instructions = recipe.get(
+            "TranslatedInstructions",
+            recipe.get(
+                "ProcessedInstructions",
+                ""
             )
         )
 
+        if pd.isna(instructions):
+            instructions = ""
 
-    return results
-
-
-# =========================================================
-# RECIPE EVOLUTION / COUNTERFACTUAL ANALYSIS
-# =========================================================
-
-def analyze_recipe_evolution(
-    user_ingredients
-):
-
-    user_ingredients = (
-        prepare_user_ingredients(
-            user_ingredients
-        )
-    )
-
-
-    if not user_ingredients:
-
-        return {
-
-            "current_feasible_count":
-                0,
-
-            "one_ingredient_away":
-                0,
-
-            "two_ingredients_away":
-                0,
-
-            "most_useful_additions":
-                [],
-
-            "top_combinations":
-                [],
-
-            "evolution_records":
-                [],
-        }
-
-
-    user_canonical = {
-        canonicalize_ingredient_phrase(
-            ingredient
-        )
-        for ingredient
-        in user_ingredients
-    }
-
-
-    current_count = 0
-    one_away_count = 0
-    two_away_count = 0
-
-
-    addition_counts = {}
-    pair_counts = {}
-
-
-    evolution_records = []
-
-
-    for index in range(
-        len(full_recipes)
-    ):
-
-        recipe = (
-            full_recipes.iloc[
-                index
-            ]
+        url = recipe.get(
+            "URL",
+            ""
         )
 
+        if pd.isna(url):
+            url = ""
 
-        recipe_ingredients = (
-            get_recipe_ingredient_list(
+        ingredient_count = recipe.get(
+            "Ingredient-count",
+            len(
+                recipe[
+                    "_runtime_ingredients"
+                ]
+            )
+        )
+
+        if pd.isna(ingredient_count):
+            ingredient_count = len(
+                recipe[
+                    "_runtime_ingredients"
+                ]
+            )
+
+        intelligence = (
+            build_ingredient_intelligence(
+                recipe,
+                fit,
+                user_ingredients
+            )
+        )
+
+        explanation = (
+            build_explanation(
+                fit,
+                result["semantic"],
+                result["process"],
+                result["feasibility"],
                 recipe
             )
         )
 
-
-        # -------------------------------------------------
-        # IMPORTANT:
-        #
-        # Missing ingredients are calculated using the
-        # SAME canonical whole-phrase matching used by
-        # recommendation.
-        #
-        # Therefore:
-        #
-        # eggs == egg
-        #
-        # but:
-        #
-        # rice != rice flour
-        # -------------------------------------------------
-
-        missing = []
-
-
-        for ingredient in (
-            recipe_ingredients
-        ):
-
-            canonical = (
-                canonicalize_ingredient_phrase(
-                    ingredient
-                )
+        counterfactual = (
+            build_counterfactual_analysis(
+                fit
             )
-
-
-            if canonical not in (
-                user_canonical
-            ):
-
-                if ingredient not in missing:
-
-                    missing.append(
-                        ingredient
-                    )
-
-
-        distance = len(
-            missing
         )
 
+        exact_matches = [
+            item[
+                "requested"
+            ]
+            for item in fit[
+                "matched"
+            ]
+        ]
 
-        # -------------------------------------------------
-        # CURRENTLY COMPLETE
-        # -------------------------------------------------
-
-        if distance == 0:
-
-            current_count += 1
-
-
-            evolution_records.append(
-                {
-                    "id":
-                        int(index),
-
-                    "recipe_name":
-                        str(
-                            recipe.get(
-                                "TranslatedRecipeName",
-                                "Untitled Recipe"
-                            )
-                        ),
-
-                    "missing_ingredients":
-                        [],
-
-                    "distance":
-                        0,
-                }
-            )
-
-
-        # -------------------------------------------------
-        # ONE INGREDIENT AWAY
-        # -------------------------------------------------
-
-        elif distance == 1:
-
-            one_away_count += 1
-
-
-            ingredient = missing[0]
-
-
-            addition_counts[
-                ingredient
-            ] = (
-                addition_counts.get(
-                    ingredient,
-                    0
-                )
-                + 1
-            )
-
-
-            evolution_records.append(
-                {
-                    "id":
-                        int(index),
-
-                    "recipe_name":
-                        str(
-                            recipe.get(
-                                "TranslatedRecipeName",
-                                "Untitled Recipe"
-                            )
-                        ),
-
-                    "missing_ingredients":
-                        missing,
-
-                    "distance":
-                        1,
-                }
-            )
-
-
-        # -------------------------------------------------
-        # TWO INGREDIENTS AWAY
-        # -------------------------------------------------
-
-        elif distance == 2:
-
-            two_away_count += 1
-
-
-            pair = tuple(
-                sorted(
-                    missing
-                )
-            )
-
-
-            pair_counts[
-                pair
-            ] = (
-                pair_counts.get(
-                    pair,
-                    0
-                )
-                + 1
-            )
-
-
-    # =====================================================
-    # MOST USEFUL SINGLE ADDITIONS
-    # =====================================================
-
-    most_useful_additions = []
-
-
-    for ingredient, count in sorted(
-        addition_counts.items(),
-        key=lambda item: (
-            -item[1],
-            item[0]
-        )
-    )[:10]:
-
-        most_useful_additions.append(
+        substitution_output = [
             {
-                "ingredient":
-                    ingredient,
-
-                "recipes_unlocked":
-                    int(count),
-            }
-        )
-
-
-    # =====================================================
-    # TOP TWO-INGREDIENT COMBINATIONS
-    # =====================================================
-
-    top_combinations = []
-
-
-    for pair, count in sorted(
-        pair_counts.items(),
-        key=lambda item: (
-            -item[1],
-            item[0]
-        )
-    )[:10]:
-
-        top_combinations.append(
-            {
-                "ingredients":
-                    list(pair),
-
-                "recipes_unlocked":
-                    int(count),
-            }
-        )
-
-
-    return python_value(
-        {
-            "current_feasible_count":
-                int(
-                    current_count
-                ),
-
-            "one_ingredient_away":
-                int(
-                    one_away_count
-                ),
-
-            "two_ingredients_away":
-                int(
-                    two_away_count
-                ),
-
-            "most_useful_additions":
-                most_useful_additions,
-
-            "top_combinations":
-                top_combinations,
-
-            "evolution_records":
-                evolution_records[
-                    :100
+                "requested": item[
+                    "requested"
                 ],
-        }
+                "recipe_ingredient": item[
+                    "recipe_ingredient"
+                ],
+                "score": item[
+                    "score"
+                ],
+                "semantic": item[
+                    "semantic"
+                ],
+                "context": item[
+                    "context"
+                ],
+                "lexical": item[
+                    "lexical"
+                ],
+                "type": item[
+                    "type"
+                ],
+            }
+            for item in fit[
+                "substitutions"
+            ]
+        ]
+
+        final_results.append(
+            {
+                "id": int(
+                    record["index"]
+                ),
+
+                "rank": rank,
+
+                "recipe_name": str(
+                    recipe_name
+                ),
+
+                "cuisine": str(
+                    cuisine
+                ),
+
+                "time": time,
+
+                "url": str(
+                    url
+                ),
+
+                "ingredients": (
+                    recipe[
+                        "_runtime_ingredients"
+                    ]
+                ),
+
+                "instructions": str(
+                    instructions
+                ),
+
+                "ingredient_count": int(
+                    safe_float(
+                        ingredient_count,
+                        len(
+                            recipe[
+                                "_runtime_ingredients"
+                            ]
+                        )
+                    )
+                ),
+
+                # -----------------------------------------
+                # Recommendation evidence
+                # -----------------------------------------
+
+                "coverage": round(
+                    fit["coverage"],
+                    4
+                ),
+
+                "matched_ingredients":
+                    exact_matches,
+
+                "missing_ingredients": [],
+
+                "substitutions":
+                    substitution_output,
+
+                "substitution_count":
+                    len(
+                        substitution_output
+                    ),
+
+                "exact_match_count":
+                    len(
+                        exact_matches
+                    ),
+
+                "ingredient_fit_type":
+                    (
+                        "Exact"
+                        if not substitution_output
+                        else "Exact + Contextual"
+                    ),
+
+                # -----------------------------------------
+                # ML signals
+                # -----------------------------------------
+
+                "tfidf_similarity": round(
+                    result["tfidf"],
+                    4
+                ),
+
+                "semantic_similarity": round(
+                    result["semantic"],
+                    4
+                ),
+
+                "importance_score": round(
+                    result[
+                        "importance_normalized"
+                    ],
+                    4
+                ),
+
+                "process_score": round(
+                    result[
+                        "process_normalized"
+                    ],
+                    4
+                ),
+
+                "feasibility_score": round(
+                    result["feasibility"],
+                    4
+                ),
+
+                "substitution_score": round(
+                    result["substitution"],
+                    4
+                ),
+
+                "combined_similarity": round(
+                    result["combined"],
+                    4
+                ),
+
+                # -----------------------------------------
+                # Research explanation
+                # -----------------------------------------
+
+                "why_this_recipe":
+                    explanation,
+
+                "explanation":
+                    explanation,
+
+                "counterfactual_analysis":
+                    counterfactual,
+
+                "ingredient_intelligence":
+                    intelligence,
+
+                "ingredient_roles":
+                    {
+                        item["ingredient"]:
+                            item["role"]
+                        for item
+                        in intelligence
+                    },
+
+                "recommendation_evidence":
+                    {
+                        "exact_matches":
+                            len(
+                                exact_matches
+                            ),
+
+                        "contextual_substitutions":
+                            len(
+                                substitution_output
+                            ),
+
+                        "semantic_alignment":
+                            round(
+                                result[
+                                    "semantic"
+                                ],
+                                4
+                            ),
+
+                        "process_alignment":
+                            round(
+                                result[
+                                    "process"
+                                ],
+                                4
+                            ),
+
+                        "feasibility":
+                            round(
+                                result[
+                                    "feasibility"
+                                ],
+                                4
+                            ),
+
+                        "final_score":
+                            round(
+                                result[
+                                    "combined"
+                                ],
+                                4
+                            ),
+                    },
+            }
+        )
+
+    return final_results
+
+
+
+# =========================================================
+# FLASK API COMPATIBILITY / DATA ACCESS
+# =========================================================
+
+# app.py uses this name for the complete pandas dataset.
+full_recipes = recipes
+
+
+def canonicalize_phrase(value):
+    """Public compatibility alias used by the Flask API."""
+    return canonical_ingredient(value)
+
+
+def _recipe_to_dict(recipe_id, recipe):
+    """Convert one dataframe row into the API's recipe shape."""
+    ingredients = recipe.get("_runtime_ingredients", [])
+    if not isinstance(ingredients, list):
+        ingredients = get_recipe_ingredient_list(recipe)
+
+    name = recipe.get("TranslatedRecipeName", "Untitled Recipe")
+    cuisine = recipe.get("Cuisine", "Cuisine not specified")
+    time = recipe.get("TotalTimeInMins", None)
+    instructions = recipe.get(
+        "TranslatedInstructions",
+        recipe.get("ProcessedInstructions", "")
     )
+    url = recipe.get("URL", "")
+    image_url = recipe.get("image-url", "")
+    count = recipe.get("Ingredient-count", len(ingredients))
+
+    if pd.isna(time):
+        time = None
+    if pd.isna(instructions):
+        instructions = ""
+    if pd.isna(url):
+        url = ""
+    if pd.isna(image_url):
+        image_url = ""
+    if pd.isna(count):
+        count = len(ingredients)
+
+    try:
+        count = int(float(count))
+    except Exception:
+        count = len(ingredients)
+
+    result = {
+        "id": int(recipe_id),
+        "recipe_name": str(name),
+        "cuisine": str(cuisine),
+        "time": time,
+        "url": str(url),
+        "image_url": str(image_url),
+        "ingredients": ingredients,
+        "instructions": str(instructions),
+        "ingredient_count": count,
+    }
+
+    return result
 
 
-# =========================================================
-# BACKWARD-COMPATIBLE ALIAS
-# =========================================================
-
-analyze_evolution = (
-    analyze_recipe_evolution
-)
-
-
-# =========================================================
-# LOCAL TEST
-# =========================================================
-
-if __name__ == "__main__":
-
-    print(
-        "\nTesting Recipe Recommendation System"
-    )
-
-    print(
-        "=" * 70
-    )
-
-
-    test_ingredients = [
-        "rice",
-        "egg"
+def get_all_recipes():
+    """Return the complete dataset as API-ready recipe dictionaries."""
+    return [
+        _recipe_to_dict(index, recipe)
+        for index, recipe in recipes.iterrows()
     ]
 
 
-    print(
-        "\nAvailable ingredients:",
-        ", ".join(
-            test_ingredients
+def get_recipe_by_id(recipe_id):
+    """Return one API-ready recipe using the dataframe index as its ID."""
+    try:
+        recipe_id = int(recipe_id)
+    except (TypeError, ValueError):
+        return None
+
+    if recipe_id < 0 or recipe_id >= len(recipes):
+        return None
+
+    recipe = recipes.iloc[recipe_id]
+    return _recipe_to_dict(recipe_id, recipe)
+
+
+def analyze_recipe_evolution(user_ingredients):
+    """
+    Lightweight counterfactual/evolution analysis for the API.
+
+    It reuses the same recommendation engine rather than introducing
+    a second ranking algorithm. The result describes the requested
+    ingredients and the strongest recipe candidates plus substitutions.
+    """
+    normalized = prepare_user_ingredients(user_ingredients)
+    if not normalized:
+        return {
+            "ingredients": [],
+            "recipe_count": 0,
+            "recipes": [],
+            "summary": "No valid ingredients were provided."
+        }
+
+    results = recommend_recipes(normalized, top_n=5)
+
+    return {
+        "ingredients": normalized,
+        "recipe_count": len(results),
+        "recipes": results,
+        "summary": (
+            "The analysis uses the same exact-match and contextual "
+            "substitution logic as the recommendation pipeline."
         )
-    )
+    }
 
-
-    recommendations = (
-        recommend_recipes(
-            test_ingredients,
-            top_n=5
-        )
-    )
-
-
-    print(
-        "\nRecommended Recipes:"
-    )
-
-    print(
-        "-" * 70
-    )
-
-
-    if not recommendations:
-
-        print(
-            "No recipes found matching "
-            "all requested ingredients."
-        )
-
-    else:
-
-        for number, recipe in enumerate(
-            recommendations,
-            start=1
-        ):
-
-            print(
-                f"\n{number}. "
-                f"{recipe['recipe_name']}"
-            )
-
-            print(
-                f"ID: "
-                f"{recipe['id']}"
-            )
-
-            print(
-                f"Cuisine: "
-                f"{recipe['cuisine']}"
-            )
-
-            print(
-                f"Time: "
-                f"{recipe['time']} mins"
-            )
-
-            print(
-                f"Matched ingredients: "
-                f"{recipe['matched_ingredients']}"
-            )
-
-            print(
-                f"Missing ingredients: "
-                f"{recipe['missing_ingredients']}"
-            )
-
-            print(
-                f"TF-IDF similarity: "
-                f"{recipe['tfidf_similarity']}"
-            )
-
-            print(
-                f"Semantic similarity: "
-                f"{recipe['semantic_similarity']}"
-            )
-
-            print(
-                f"Ingredient importance: "
-                f"{recipe['importance_score']}"
-            )
-
-            print(
-                f"Process similarity: "
-                f"{recipe['process_score']}"
-            )
-
-            print(
-                f"Feasibility: "
-                f"{recipe['feasibility_score']}"
-            )
-
-            print(
-                f"Combined similarity: "
-                f"{recipe['combined_similarity']}"
-            )
-
-            print(
-                f"Ingredients: "
-                f"{recipe['ingredients']}"
-            )

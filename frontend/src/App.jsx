@@ -19,9 +19,17 @@ import "./App.css";
 
 const API_BASE = "http://127.0.0.1:5000";
 
-function normalizeRecipe(recipe, fallbackId = null) {
+const RECOMMENDATION_LIMIT = 20;
+const LIBRARY_PAGE_SIZE = 40;
+
+function normalizeRecipe(
+  recipe,
+  fallbackId = null
+) {
   return {
-    id: recipe?.id ?? fallbackId,
+    id:
+      recipe?.id ??
+      fallbackId,
 
     recipeName:
       recipe?.recipe_name ??
@@ -44,7 +52,9 @@ function normalizeRecipe(recipe, fallbackId = null) {
       "",
 
     ingredients:
-      Array.isArray(recipe?.ingredients)
+      Array.isArray(
+        recipe?.ingredients
+      )
         ? recipe.ingredients
         : [],
 
@@ -62,48 +72,98 @@ function normalizeRecipe(recipe, fallbackId = null) {
       "",
 
     matchedIngredients:
-      Array.isArray(recipe?.matched_ingredients)
+      Array.isArray(
+        recipe?.matched_ingredients
+      )
         ? recipe.matched_ingredients
-        : Array.isArray(recipe?.matchedIngredients)
+        : Array.isArray(
+              recipe?.matchedIngredients
+            )
           ? recipe.matchedIngredients
           : [],
 
     missingIngredients:
-      Array.isArray(recipe?.missing_ingredients)
+      Array.isArray(
+        recipe?.missing_ingredients
+      )
         ? recipe.missing_ingredients
-        : Array.isArray(recipe?.missingIngredients)
+        : Array.isArray(
+              recipe?.missingIngredients
+            )
           ? recipe.missingIngredients
           : [],
 
+    substitutions:
+      Array.isArray(
+        recipe?.substitutions
+      )
+        ? recipe.substitutions
+        : [],
+
+    substitutionCount:
+      typeof recipe?.substitution_count ===
+      "number"
+        ? recipe.substitution_count
+        : 0,
+
     coverage:
-      typeof recipe?.coverage === "number"
+      typeof recipe?.coverage ===
+      "number"
         ? recipe.coverage
         : null,
 
     feasibility:
-      typeof recipe?.feasibility === "number"
+      typeof recipe?.feasibility ===
+      "number"
         ? recipe.feasibility
-        : null,
+        : typeof recipe?.feasibility_score ===
+            "number"
+          ? recipe.feasibility_score
+          : null,
 
     semantic:
-      typeof recipe?.semantic === "number"
+      typeof recipe?.semantic ===
+      "number"
         ? recipe.semantic
-        : null,
+        : typeof recipe?.semantic_similarity ===
+            "number"
+          ? recipe.semantic_similarity
+          : null,
 
     process:
-      typeof recipe?.process === "number"
+      typeof recipe?.process ===
+      "number"
         ? recipe.process
-        : null,
+        : typeof recipe?.process_score ===
+            "number"
+          ? recipe.process_score
+          : null,
 
     importance:
-      typeof recipe?.importance_score === "number"
+      typeof recipe?.importance_score ===
+      "number"
         ? recipe.importance_score
-        : typeof recipe?.importance === "number"
+        : typeof recipe?.importance ===
+            "number"
           ? recipe.importance
           : null,
 
+    combined:
+      typeof recipe?.combined_similarity ===
+      "number"
+        ? recipe.combined_similarity
+        : null,
+
+    tfidf:
+      typeof recipe?.tfidf_similarity ===
+      "number"
+        ? recipe.tfidf_similarity
+        : null,
+
     ingredientIntelligence:
-      Array.isArray(recipe?.ingredient_intelligence)
+      Array.isArray(
+        recipe?.ingredient_intelligence
+      )
         ? recipe.ingredient_intelligence
         : [],
 
@@ -122,6 +182,26 @@ function normalizeRecipe(recipe, fallbackId = null) {
   };
 }
 
+function scoreLabel(value) {
+  if (typeof value !== "number") {
+    return "Available";
+  }
+
+  if (value >= 0.8) {
+    return "Strong";
+  }
+
+  if (value >= 0.6) {
+    return "Good";
+  }
+
+  if (value >= 0.4) {
+    return "Moderate";
+  }
+
+  return "Limited";
+}
+
 function scorePercent(value) {
   if (typeof value !== "number") {
     return null;
@@ -130,10 +210,7 @@ function scorePercent(value) {
   return Math.round(
     Math.max(
       0,
-      Math.min(
-        1,
-        value
-      )
+      Math.min(1, value)
     ) * 100
   );
 }
@@ -142,44 +219,117 @@ function App() {
   const [view, setView] =
     useState("home");
 
-  const [ingredients, setIngredients] =
-    useState([]);
+  const [
+    ingredients,
+    setIngredients,
+  ] = useState([]);
 
   const [input, setInput] =
     useState("");
 
-  const [results, setResults] =
-    useState([]);
+  const [
+    results,
+    setResults,
+  ] = useState([]);
 
-  const [selectedRecipe, setSelectedRecipe] =
-    useState(null);
+  const [
+    selectedRecipe,
+    setSelectedRecipe,
+  ] = useState(null);
 
-  const [library, setLibrary] =
-    useState([]);
+  /*
+   * =====================================================
+   * LIBRARY
+   * =====================================================
+   */
 
-  const [librarySearch, setLibrarySearch] =
-    useState("");
+  const [
+    library,
+    setLibrary,
+  ] = useState([]);
 
-  const [loading, setLoading] =
-    useState(false);
+  const [
+    librarySearch,
+    setLibrarySearch,
+  ] = useState("");
 
-  const [libraryLoading, setLibraryLoading] =
-    useState(false);
+  const [
+    libraryPage,
+    setLibraryPage,
+  ] = useState(1);
 
-  const [error, setError] =
-    useState("");
+  const [
+    libraryPages,
+    setLibraryPages,
+  ] = useState(1);
 
-  const [detailOrigin, setDetailOrigin] =
-    useState("results");
+  const [
+    libraryTotal,
+    setLibraryTotal,
+  ] = useState(0);
 
-  const [darkMode, setDarkMode] =
-    useState(() => {
-      return (
-        localStorage.getItem(
-          "recipe-theme"
-        ) === "dark"
-      );
-    });
+  /*
+   * =====================================================
+   * INGREDIENT INTELLIGENCE
+   * =====================================================
+   */
+
+  const [
+    intelligenceQuery,
+    setIntelligenceQuery,
+  ] = useState("");
+
+  const [
+    intelligence,
+    setIntelligence,
+  ] = useState(null);
+
+  const [
+    intelligenceLoading,
+    setIntelligenceLoading,
+  ] = useState(false);
+
+  const [
+    intelligenceSearched,
+    setIntelligenceSearched,
+  ] = useState(false);
+
+  /*
+   * =====================================================
+   * GENERAL STATE
+   * =====================================================
+   */
+
+  const [
+    loading,
+    setLoading,
+  ] = useState(false);
+
+  const [
+    libraryLoading,
+    setLibraryLoading,
+  ] = useState(false);
+
+  const [
+    error,
+    setError,
+  ] = useState("");
+
+  const [
+    detailOrigin,
+    setDetailOrigin,
+  ] = useState("results");
+
+  const [
+    darkMode,
+    setDarkMode,
+  ] = useState(() => {
+    return (
+      localStorage.getItem(
+        "recipe-theme"
+      ) === "dark"
+    );
+  });
 
   useEffect(() => {
     document.documentElement.classList.toggle(
@@ -195,8 +345,16 @@ function App() {
     );
   }, [darkMode]);
 
-  function addIngredient(value = input) {
-    const cleaned = value
+  /*
+   * =====================================================
+   * INGREDIENT INPUT
+   * =====================================================
+   */
+
+  function addIngredient(
+    value = input
+  ) {
+    const cleaned = String(value)
       .trim()
       .replace(/\s+/g, " ");
 
@@ -237,15 +395,25 @@ function App() {
     );
   }
 
-  function handleInputKeyDown(event) {
+  function handleInputKeyDown(
+    event
+  ) {
     if (event.key === "Enter") {
       event.preventDefault();
       addIngredient();
     }
   }
 
+  /*
+   * =====================================================
+   * DISCOVER
+   * =====================================================
+   */
+
   async function findRecipes() {
-    if (ingredients.length === 0) {
+    if (
+      ingredients.length === 0
+    ) {
       setError(
         "Add at least one ingredient to find recipes."
       );
@@ -265,10 +433,13 @@ function App() {
               "Content-Type":
                 "application/json",
             },
-            body: JSON.stringify({
-              ingredients,
-              top_k: 5,
-            }),
+            body: JSON.stringify(
+              {
+                ingredients,
+                top_k:
+                  RECOMMENDATION_LIMIT,
+              }
+            ),
           }
         );
 
@@ -313,25 +484,59 @@ function App() {
     }
   }
 
-  async function loadLibrary() {
-    if (library.length > 0) {
-      setView("library");
+  /*
+   * =====================================================
+   * LIBRARY
+   *
+   * IMPORTANT:
+   * Search happens on the SERVER.
+   * We do NOT load all 5938 recipes
+   * into React.
+   *
+   * Search is recipe-name based.
+   * Ingredient analysis belongs to
+   * Ingredient Intelligence.
+   * =====================================================
+   */
 
-      window.scrollTo({
-        top: 0,
-        behavior: "smooth",
-      });
-
-      return;
-    }
-
+  async function loadLibrary(
+    page = 1,
+    searchValue = librarySearch
+  ) {
     setLibraryLoading(true);
     setError("");
 
     try {
+      const params =
+        new URLSearchParams();
+
+      params.set(
+        "page",
+        String(page)
+      );
+
+      params.set(
+        "limit",
+        String(
+          LIBRARY_PAGE_SIZE
+        )
+      );
+
+      const cleanedSearch =
+        String(
+          searchValue || ""
+        ).trim();
+
+      if (cleanedSearch) {
+        params.set(
+          "search",
+          cleanedSearch
+        );
+      }
+
       const response =
         await fetch(
-          `${API_BASE}/api/recipes`
+          `${API_BASE}/api/recipes?${params.toString()}`
         );
 
       const data =
@@ -349,15 +554,38 @@ function App() {
           data?.recipes
         )
           ? data.recipes.map(
-              (recipe, index) =>
+              (recipe) =>
                 normalizeRecipe(
-                  recipe,
-                  index
+                  recipe
                 )
             )
           : [];
 
-      setLibrary(recipes);
+      setLibrary(
+        recipes
+      );
+
+      setLibraryTotal(
+        typeof data?.total ===
+          "number"
+          ? data.total
+          : recipes.length
+      );
+
+      setLibraryPage(
+        typeof data?.page ===
+          "number"
+          ? data.page
+          : page
+      );
+
+      setLibraryPages(
+        typeof data?.pages ===
+          "number"
+          ? data.pages
+          : 1
+      );
+
       setView("library");
 
       window.scrollTo({
@@ -376,35 +604,110 @@ function App() {
     }
   }
 
+  function handleLibrarySearchKeyDown(
+    event
+  ) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+
+      loadLibrary(
+        1,
+        librarySearch
+      );
+    }
+  }
+
   /*
-   * =======================================================
-   * OPEN RECIPE
-   *
-   * IMPORTANT:
-   *
-   * Recommendation cards already contain:
-   *
-   * - matchedIngredients
-   * - missingIngredients
-   * - coverage
-   * - feasibility
-   * - semantic
-   * - process
-   * - importance
-   *
-   * We preserve those values when opening the detail page.
-   *
-   * The API is used only to retrieve the complete recipe
-   * information such as:
-   *
-   * - ingredients
-   * - instructions
-   * - URL
-   * - image
-   *
-   * This prevents the detail page from losing the original
-   * recommendation context.
-   * =======================================================
+   * =====================================================
+   * INGREDIENT INTELLIGENCE
+   * =====================================================
+   */
+
+  async function searchIngredientIntelligence(
+    value = intelligenceQuery
+  ) {
+    const cleaned =
+      String(value || "")
+        .trim();
+
+    if (!cleaned) {
+      setError(
+        "Enter an ingredient to analyze."
+      );
+      return;
+    }
+
+    setIntelligenceLoading(
+      true
+    );
+
+    setError("");
+    setIntelligenceSearched(
+      true
+    );
+
+    try {
+      const params =
+        new URLSearchParams();
+
+      params.set(
+        "ingredient",
+        cleaned
+      );
+
+      const response =
+        await fetch(
+          `${API_BASE}/api/ingredient-intelligence?${params.toString()}`
+        );
+
+      const data =
+        await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error ||
+            "Unable to analyze this ingredient."
+        );
+      }
+
+      setIntelligence(data);
+
+      setView(
+        "intelligence"
+      );
+
+      window.scrollTo({
+        top: 0,
+        behavior: "smooth",
+      });
+    } catch (err) {
+      console.error(err);
+
+      setError(
+        err.message ||
+          "Unable to analyze the ingredient."
+      );
+    } finally {
+      setIntelligenceLoading(
+        false
+      );
+    }
+  }
+
+  function handleIntelligenceKeyDown(
+    event
+  ) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+
+      searchIngredientIntelligence();
+    }
+  }
+
+  /*
+   * =====================================================
+   * DETAIL
+   * =====================================================
    */
 
   async function openRecipe(
@@ -425,61 +728,16 @@ function App() {
     }
 
     /*
-     * Save the recommendation context BEFORE making
-     * the API request.
+     * Preserve recommendation metadata.
+     *
+     * The detail endpoint supplies the
+     * recipe itself, while the Discover
+     * result contains recommendation
+     * metadata.
+     *
+     * Merge them instead of throwing
+     * away the recommendation object.
      */
-    const recommendationContext =
-      from === "results"
-        ? {
-            matchedIngredients:
-              Array.isArray(
-                recipe.matchedIngredients
-              )
-                ? [
-                    ...recipe.matchedIngredients,
-                  ]
-                : [],
-
-            missingIngredients:
-              Array.isArray(
-                recipe.missingIngredients
-              )
-                ? [
-                    ...recipe.missingIngredients,
-                  ]
-                : [],
-
-            coverage:
-              typeof recipe.coverage ===
-              "number"
-                ? recipe.coverage
-                : null,
-
-            feasibility:
-              typeof recipe.feasibility ===
-              "number"
-                ? recipe.feasibility
-                : null,
-
-            semantic:
-              typeof recipe.semantic ===
-              "number"
-                ? recipe.semantic
-                : null,
-
-            process:
-              typeof recipe.process ===
-              "number"
-                ? recipe.process
-                : null,
-
-            importance:
-              typeof recipe.importance ===
-              "number"
-                ? recipe.importance
-                : null,
-          }
-        : null;
 
     try {
       const response =
@@ -500,65 +758,100 @@ function App() {
         );
       }
 
-      const fetchedRecipe =
+      const detail =
         normalizeRecipe(
           data.recipe,
           recipe.id
         );
 
-      /*
-       * MERGE THE TWO SOURCES
-       *
-       * API:
-       *   complete recipe information
-       *
-       * Recommendation result:
-       *   original ingredient-match information
-       *
-       * Recommendation information wins.
-       */
-      const finalRecipe =
-        recommendationContext
-          ? {
-              ...fetchedRecipe,
+      const recommendation =
+        normalizeRecipe(
+          recipe,
+          recipe.id
+        );
 
-              matchedIngredients:
-                recommendationContext.matchedIngredients,
+      const merged =
+        normalizeRecipe({
+          ...detail,
 
-              missingIngredients:
-                recommendationContext.missingIngredients,
+          ...recommendation,
 
-              coverage:
-                recommendationContext.coverage,
+          id:
+            recommendation.id ??
+            detail.id,
 
-              feasibility:
-                recommendationContext.feasibility,
+          recipe_name:
+            detail.recipeName ||
+            recommendation.recipeName,
 
-              semantic:
-                recommendationContext.semantic,
+          cuisine:
+            detail.cuisine ||
+            recommendation.cuisine,
 
-              process:
-                recommendationContext.process,
+          time:
+            detail.time ??
+            recommendation.time,
 
-              importance:
-                recommendationContext.importance,
+          url:
+            detail.url ||
+            recommendation.url,
 
-              /*
-               * Do not display the generic library
-               * description when this was opened from
-               * recommendations.
-               */
-              whyThisRecipe:
-                recommendationContext
-                  .matchedIngredients
-                  .length > 0
-                  ? `${recommendationContext.matchedIngredients.length} of ${ingredients.length} requested ingredients matched.`
-                  : "This recipe was selected from your ingredient search.",
-            }
-          : fetchedRecipe;
+          ingredients:
+            detail.ingredients
+              .length > 0
+              ? detail.ingredients
+              : recommendation.ingredients,
+
+          instructions:
+            detail.instructions ||
+            recommendation.instructions,
+
+          processed_ingredients:
+            detail.processedIngredients ||
+            recommendation.processedIngredients,
+
+          matched_ingredients:
+            recommendation.matchedIngredients,
+
+          missing_ingredients:
+            recommendation.missingIngredients,
+
+          substitutions:
+            recommendation.substitutions,
+
+          substitution_count:
+            recommendation.substitutionCount,
+
+          coverage:
+            recommendation.coverage,
+
+          feasibility:
+            recommendation.feasibility,
+
+          semantic:
+            recommendation.semantic,
+
+          process:
+            recommendation.process,
+
+          importance_score:
+            recommendation.importance,
+
+          combined_similarity:
+            recommendation.combined,
+
+          tfidf_similarity:
+            recommendation.tfidf,
+
+          ingredient_intelligence:
+            recommendation.ingredientIntelligence,
+
+          why_this_recipe:
+            recommendation.whyThisRecipe,
+        });
 
       setSelectedRecipe(
-        finalRecipe
+        merged
       );
 
       setView("detail");
@@ -570,46 +863,37 @@ function App() {
     } catch (err) {
       console.error(err);
 
+      /*
+       * The recommendation card itself
+       * remains usable even if the detail
+       * request fails.
+       */
+
+      setSelectedRecipe(
+        normalizeRecipe(
+          recipe
+        )
+      );
+
+      setView("detail");
+
       setError(
         err.message ||
           "Unable to load the selected recipe."
       );
+
+      window.scrollTo({
+        top: 0,
+        behavior: "smooth",
+      });
     }
   }
 
-  const filteredLibrary =
-    useMemo(() => {
-      const query =
-        librarySearch
-          .trim()
-          .toLowerCase();
-
-      if (!query) {
-        return library;
-      }
-
-      return library.filter(
-        (recipe) => {
-          return (
-            recipe.recipeName
-              .toLowerCase()
-              .includes(query) ||
-            recipe.cuisine
-              .toLowerCase()
-              .includes(query) ||
-            recipe.ingredients.some(
-              (ingredient) =>
-                ingredient
-                  .toLowerCase()
-                  .includes(query)
-            )
-          );
-        }
-      );
-    }, [
-      library,
-      librarySearch,
-    ]);
+  /*
+   * =====================================================
+   * RESET
+   * =====================================================
+   */
 
   function resetSearch() {
     setIngredients([]);
@@ -617,6 +901,7 @@ function App() {
     setInput("");
     setError("");
     setSelectedRecipe(null);
+
     setView("home");
 
     window.scrollTo({
@@ -627,7 +912,10 @@ function App() {
 
   function goBackFromDetail() {
     setSelectedRecipe(null);
-    setView(detailOrigin);
+
+    setView(
+      detailOrigin
+    );
 
     window.scrollTo({
       top: 0,
@@ -635,12 +923,20 @@ function App() {
     });
   }
 
+  /*
+   * =====================================================
+   * RENDER
+   * =====================================================
+   */
+
   return (
     <div className="app-shell">
       <header className="site-header">
         <button
           className="brand"
-          onClick={resetSearch}
+          onClick={
+            resetSearch
+          }
         >
           <span className="brand-mark">
             <ChefHat
@@ -658,22 +954,53 @@ function App() {
         <nav className="main-nav">
           <button
             className={
-              view === "home"
+              view === "home" ||
+              view === "results"
                 ? "nav-link active"
                 : "nav-link"
             }
-            onClick={resetSearch}
+            onClick={
+              resetSearch
+            }
           >
             Discover
           </button>
 
           <button
             className={
-              view === "library"
+              view ===
+              "intelligence"
                 ? "nav-link active"
                 : "nav-link"
             }
-            onClick={loadLibrary}
+            onClick={() => {
+              setView(
+                "intelligence"
+              );
+              setError("");
+
+              window.scrollTo({
+                top: 0,
+                behavior: "smooth",
+              });
+            }}
+          >
+            Ingredient Intelligence
+          </button>
+
+          <button
+            className={
+              view ===
+              "library"
+                ? "nav-link active"
+                : "nav-link"
+            }
+            onClick={() =>
+              loadLibrary(
+                1,
+                ""
+              )
+            }
           >
             Recipes
           </button>
@@ -730,7 +1057,9 @@ function App() {
               ingredients
             }
             input={input}
-            setInput={setInput}
+            setInput={
+              setInput
+            }
             addIngredient={
               addIngredient
             }
@@ -770,10 +1099,46 @@ function App() {
           />
         )}
 
+        {view ===
+          "intelligence" && (
+          <IngredientIntelligenceView
+            query={
+              intelligenceQuery
+            }
+            setQuery={
+              setIntelligenceQuery
+            }
+            intelligence={
+              intelligence
+            }
+            searched={
+              intelligenceSearched
+            }
+            loading={
+              intelligenceLoading
+            }
+            onSearch={
+              searchIngredientIntelligence
+            }
+            onKeyDown={
+              handleIntelligenceKeyDown
+            }
+          />
+        )}
+
         {view === "library" && (
           <LibraryView
             recipes={
-              filteredLibrary
+              library
+            }
+            total={
+              libraryTotal
+            }
+            page={
+              libraryPage
+            }
+            pages={
+              libraryPages
             }
             search={
               librarySearch
@@ -783,6 +1148,23 @@ function App() {
             }
             loading={
               libraryLoading
+            }
+            onSearch={() =>
+              loadLibrary(
+                1,
+                librarySearch
+              )
+            }
+            onKeyDown={
+              handleLibrarySearchKeyDown
+            }
+            onPageChange={(
+              nextPage
+            ) =>
+              loadLibrary(
+                nextPage,
+                librarySearch
+              )
             }
             onRecipeClick={(
               recipe
@@ -810,7 +1192,8 @@ function App() {
 
       <footer className="site-footer">
         <span>
-          Intelligent Recipe Recommendation
+          Intelligent Recipe
+          Recommendation
         </span>
 
         <span>
@@ -820,6 +1203,11 @@ function App() {
     </div>
   );
 }
+
+
+/* =========================================================
+   HOME
+========================================================= */
 
 function HomeView({
   ingredients,
@@ -835,8 +1223,11 @@ function HomeView({
     <section className="home-section">
       <div className="home-copy">
         <div className="eyebrow">
-          <Sparkles size={15} />
-          Intelligent recipe discovery
+          <Sparkles
+            size={15}
+          />
+          Intelligent recipe
+          discovery
         </div>
 
         <h1>
@@ -853,8 +1244,8 @@ function HomeView({
           kitchen and discover
           recipes ranked around
           ingredient fit, recipe
-          feasibility, and semantic
-          compatibility.
+          feasibility, and
+          semantic compatibility.
         </p>
       </div>
 
@@ -892,7 +1283,8 @@ function HomeView({
 
         <div
           className={
-            ingredients.length > 0
+            ingredients.length >
+            0
               ? "ingredient-list filled"
               : "ingredient-list"
           }
@@ -900,8 +1292,9 @@ function HomeView({
           {ingredients.length ===
           0 ? (
             <span className="empty-ingredients">
-              Start by adding what's
-              in your kitchen
+              Start by adding
+              what's in your
+              kitchen
             </span>
           ) : (
             ingredients.map(
@@ -950,42 +1343,54 @@ function HomeView({
           ) : (
             <>
               Find Recipes
-              <ArrowRight size={19} />
+              <ArrowRight
+                size={19}
+              />
             </>
           )}
         </button>
 
         <div className="input-hint">
-          Press Enter after each
-          ingredient
+          Press Enter after
+          each ingredient
         </div>
       </div>
 
       <div className="home-research-strip">
         <div>
-          <FlaskConical size={17} />
+          <FlaskConical
+            size={17}
+          />
           <span>
-            ML-ranked recommendations
+            ML-ranked
+            recommendations
           </span>
         </div>
 
         <div>
           <Check size={17} />
           <span>
-            Ingredient-aware matching
+            Ingredient-aware
+            matching
           </span>
         </div>
 
         <div>
           <ChefHat size={17} />
           <span>
-            Feasibility-focused results
+            Feasibility-focused
+            results
           </span>
         </div>
       </div>
     </section>
   );
 }
+
+
+/* =========================================================
+   RESULTS
+========================================================= */
 
 function ResultsView({
   ingredients,
@@ -1001,13 +1406,17 @@ function ResultsView({
           className="back-button"
           onClick={onBack}
         >
-          <ArrowLeft size={18} />
+          <ArrowLeft
+            size={18}
+          />
           Change ingredients
         </button>
 
         <button
           className="text-button"
-          onClick={onNewSearch}
+          onClick={
+            onNewSearch
+          }
         >
           New search
         </button>
@@ -1016,18 +1425,24 @@ function ResultsView({
       <div className="results-heading">
         <div>
           <div className="eyebrow">
-            <Sparkles size={14} />
-            YOUR RECOMMENDATIONS
+            <Sparkles
+              size={14}
+            />
+            YOUR
+            RECOMMENDATIONS
           </div>
 
           <h2>
-            Recipes for your kitchen.
+            Recipes for your
+            kitchen.
           </h2>
 
           <p className="ranking-description">
-            Ranked using ingredient
-            compatibility, semantic
-            similarity, cooking-process
+            Ranked using
+            ingredient
+            compatibility,
+            semantic similarity,
+            cooking-process
             signals, and recipe
             feasibility.
           </p>
@@ -1037,7 +1452,9 @@ function ResultsView({
           {ingredients.map(
             (ingredient) => (
               <span
-                key={ingredient}
+                key={
+                  ingredient
+                }
               >
                 {ingredient}
               </span>
@@ -1049,15 +1466,19 @@ function ResultsView({
       {results.length ===
       0 ? (
         <div className="empty-state">
-          <ChefHat size={34} />
+          <ChefHat
+            size={34}
+          />
 
           <h3>
             No recipes found
           </h3>
 
           <p>
-            Try adding a different
-            ingredient combination.
+            Try adding a
+            different
+            ingredient
+            combination.
           </p>
         </div>
       ) : (
@@ -1068,7 +1489,7 @@ function ResultsView({
               index
             ) => (
               <RecipeCard
-                key={`${recipe.recipeName}-${index}`}
+                key={`${recipe.recipeName}-${recipe.id ?? index}`}
                 recipe={recipe}
                 onClick={() =>
                   onRecipeClick(
@@ -1084,6 +1505,11 @@ function ResultsView({
   );
 }
 
+
+/* =========================================================
+   RECIPE CARD
+========================================================= */
+
 function RecipeCard({
   recipe,
   onClick,
@@ -1098,6 +1524,7 @@ function RecipeCard({
       <button
         className="recipe-card-click"
         onClick={onClick}
+        type="button"
       >
         <div className="recipe-card-body">
           <div className="recipe-meta">
@@ -1118,14 +1545,17 @@ function RecipeCard({
                     <Clock3
                       size={14}
                     />
-                    {recipe.time} min
+                    {recipe.time}{" "}
+                    min
                   </span>
                 </>
               )}
           </div>
 
           <h3>
-            {recipe.recipeName}
+            {
+              recipe.recipeName
+            }
           </h3>
 
           <div className="why-recipe">
@@ -1135,7 +1565,8 @@ function RecipeCard({
 
             <div className="why-row">
               <span>
-                Requested ingredients
+                Requested
+                ingredients
                 matched
               </span>
 
@@ -1161,9 +1592,13 @@ function RecipeCard({
 
           {recipe
             .matchedIngredients
-            .length > 0 && (
+            .length >
+            0 && (
             <div className="matched-line">
-              <Check size={15} />
+              <Check
+                size={15}
+              />
+
               {recipe.matchedIngredients.join(
                 ", "
               )}
@@ -1171,18 +1606,48 @@ function RecipeCard({
           )}
 
           {recipe
+            .substitutions
+            .length >
+            0 && (
+            <div className="matched-line">
+              <Sparkles
+                size={15}
+              />
+
+              {
+                recipe
+                  .substitutions
+                  .length
+              }{" "}
+              substitution
+              {recipe
+                .substitutions
+                .length !==
+              1
+                ? "s"
+                : ""}{" "}
+              used
+            </div>
+          )}
+
+          {recipe
             .missingIngredients
-            .length > 0 && (
+            .length >
+            0 && (
             <div className="missing-line">
               <span>
                 Still needed:
               </span>{" "}
               {recipe.missingIngredients
-                .slice(0, 3)
+                .slice(
+                  0,
+                  3
+                )
                 .join(", ")}
               {recipe
                 .missingIngredients
-                .length > 3
+                .length >
+              3
                 ? "..."
                 : ""}
             </div>
@@ -1190,7 +1655,9 @@ function RecipeCard({
 
           <div className="card-link">
             Open recipe
-            <ArrowRight size={17} />
+            <ArrowRight
+              size={17}
+            />
           </div>
         </div>
       </button>
@@ -1198,11 +1665,398 @@ function RecipeCard({
   );
 }
 
+
+/* =========================================================
+   INGREDIENT INTELLIGENCE
+========================================================= */
+
+function IngredientIntelligenceView({
+  query,
+  setQuery,
+  intelligence,
+  searched,
+  loading,
+  onSearch,
+  onKeyDown,
+}) {
+  return (
+    <section className="library-section">
+      <div className="library-heading">
+        <div>
+          <div className="eyebrow">
+            <FlaskConical
+              size={15}
+            />
+            DATASET ANALYSIS
+          </div>
+
+          <h2>
+            Ingredient Intelligence.
+          </h2>
+
+          <p>
+            Explore how an ingredient
+            behaves across the recipe
+            dataset.
+          </p>
+        </div>
+      </div>
+
+      <div className="library-search">
+        <Search size={20} />
+
+        <input
+          value={query}
+          onChange={(event) =>
+            setQuery(
+              event.target.value
+            )
+          }
+          onKeyDown={onKeyDown}
+          placeholder="Search an ingredient..."
+          aria-label="Search ingredient"
+        />
+
+        {query && (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+            }}
+            aria-label="Clear ingredient"
+          >
+            <X size={18} />
+          </button>
+        )}
+      </div>
+
+      <button
+        className="primary-button"
+        type="button"
+        disabled={
+          loading ||
+          !query.trim()
+        }
+        onClick={() =>
+          onSearch()
+        }
+      >
+        {loading ? (
+          <>
+            <LoaderCircle
+              className="spin"
+              size={19}
+            />
+            Analyzing...
+          </>
+        ) : (
+          <>
+            Analyze ingredient
+            <ArrowRight
+              size={19}
+            />
+          </>
+        )}
+      </button>
+
+      {!searched && (
+        <div className="empty-state">
+          <FlaskConical
+            size={34}
+          />
+
+          <h3>
+            Search an ingredient
+          </h3>
+
+          <p>
+            Try rice, eggs, onion,
+            cheese, tomato, or any
+            other ingredient in the
+            dataset.
+          </p>
+        </div>
+      )}
+
+      {searched &&
+        !loading &&
+        !intelligence && (
+          <div className="empty-state">
+            <Search
+              size={34}
+            />
+
+            <h3>
+              Ingredient not found
+            </h3>
+
+            <p>
+              Try another ingredient
+              from the recipe dataset.
+            </p>
+          </div>
+        )}
+
+      {intelligence && (
+        <IngredientIntelligenceResults
+          intelligence={
+            intelligence
+          }
+        />
+      )}
+    </section>
+  );
+}
+
+
+function IngredientIntelligenceResults({
+  intelligence,
+}) {
+  const cuisineEntries =
+    Array.isArray(
+      intelligence?.cuisine_distribution
+    )
+      ? intelligence.cuisine_distribution
+      : [];
+
+  const associated =
+    Array.isArray(
+      intelligence?.associated_ingredients
+    )
+      ? intelligence.associated_ingredients
+      : [];
+
+  return (
+    <div className="ingredient-intelligence-results">
+      <div className="results-heading">
+        <div>
+          <div className="eyebrow">
+            INGREDIENT PROFILE
+          </div>
+
+          <h2>
+            {
+              intelligence.ingredient
+            }
+          </h2>
+
+          <p className="ranking-description">
+            Dataset-derived statistics
+            for this ingredient.
+          </p>
+        </div>
+      </div>
+
+      <div className="fit-grid">
+        <IntelligenceMetric
+          label="Recipes containing it"
+          value={
+            intelligence.recipe_count
+          }
+        />
+
+        <IntelligenceMetric
+          label="Dataset prevalence"
+          value={`${intelligence.percentage}%`}
+        />
+
+        <IntelligenceMetric
+          label="Cuisines"
+          value={
+            intelligence.cuisine_count
+          }
+        />
+
+        <IntelligenceMetric
+          label="Average ingredients"
+          value={
+            intelligence.average_ingredient_count
+          }
+        />
+      </div>
+
+      <div className="detail-content">
+        <div className="detail-column">
+          <div className="content-heading">
+            <span>
+              01
+            </span>
+
+            <h2>
+              Cuisine distribution
+            </h2>
+          </div>
+
+          <div className="ingredient-detail-list">
+            {cuisineEntries.length >
+            0 ? (
+              cuisineEntries.map(
+                (item) => (
+                  <div
+                    className="ingredient-detail-row"
+                    key={
+                      item.cuisine
+                    }
+                  >
+                    <span />
+
+                    <p>
+                      <strong>
+                        {
+                          item.cuisine
+                        }
+                      </strong>
+                      {" — "}
+                      {
+                        item.count
+                      }{" "}
+                      recipes
+                    </p>
+                  </div>
+                )
+              )
+            ) : (
+              <p className="muted-text">
+                No cuisine
+                distribution
+                available.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="detail-column">
+          <div className="content-heading">
+            <span>
+              02
+            </span>
+
+            <h2>
+              Commonly associated
+            </h2>
+          </div>
+
+          <div className="fit-chip-list">
+            {associated.length >
+            0 ? (
+              associated.map(
+                (item) => (
+                  <span
+                    className="fit-chip available"
+                    key={
+                      item.ingredient
+                    }
+                  >
+                    <Check
+                      size={14}
+                    />
+
+                    {
+                      item.ingredient
+                    }
+
+                    {" · "}
+
+                    {
+                      item.count
+                    }
+                  </span>
+                )
+              )
+            ) : (
+              <p className="muted-text">
+                No associated
+                ingredients
+                available.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="detail-fit-panel">
+        <div className="fit-heading">
+          <div>
+            <div className="eyebrow">
+              PREVALENCE
+            </div>
+
+            <h2>
+              Dataset presence
+            </h2>
+          </div>
+
+          <div className="fit-number">
+            {
+              intelligence.percentage
+            }
+            %
+            <span>
+              of recipes
+            </span>
+          </div>
+        </div>
+
+        <div className="why-bar">
+          <span
+            style={{
+              width: `${Math.max(
+                0,
+                Math.min(
+                  100,
+                  intelligence.percentage
+                )
+              )}%`,
+            }}
+          />
+        </div>
+
+        <p className="muted-text">
+          This prevalence value is
+          calculated directly from the
+          complete recipe dataset. It is
+          not a manually assigned
+          ingredient role.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+
+function IntelligenceMetric({
+  label,
+  value,
+}) {
+  return (
+    <div className="detail-metric">
+      <span>
+        {label}
+      </span>
+
+      <strong>
+        {value}
+      </strong>
+    </div>
+  );
+}
+
+
+/* =========================================================
+   LIBRARY
+========================================================= */
+
 function LibraryView({
   recipes,
+  total,
+  page,
+  pages,
   search,
   setSearch,
   loading,
+  onSearch,
+  onKeyDown,
+  onPageChange,
   onRecipeClick,
 }) {
   return (
@@ -1210,18 +2064,24 @@ function LibraryView({
       <div className="library-heading">
         <div>
           <div className="eyebrow">
-            <BookOpen size={15} />
+            <BookOpen
+              size={15}
+            />
             RECIPE LIBRARY
           </div>
 
           <h2>
-            Explore the collection.
+            Explore the
+            collection.
           </h2>
 
           <p>
-            Browse the recipes
-            available in the
-            recommendation system.
+            Browse the complete
+            recipe collection.
+            Search here by dish name;
+            ingredient analysis is
+            handled separately by
+            Ingredient Intelligence.
           </p>
         </div>
       </div>
@@ -1236,20 +2096,50 @@ function LibraryView({
               event.target.value
             )
           }
-          placeholder="Search recipes, cuisines or ingredients..."
+          onKeyDown={
+            onKeyDown
+          }
+          placeholder="Search dish name..."
+          aria-label="Search recipe library"
         />
 
         {search && (
           <button
-            onClick={() =>
-              setSearch("")
-            }
-            aria-label="Clear search"
+            type="button"
+            onClick={() => {
+              setSearch("");
+              onSearch("");
+            }}
+            aria-label="Clear recipe search"
           >
             <X size={18} />
           </button>
         )}
       </div>
+
+      <button
+        className="primary-button"
+        type="button"
+        disabled={loading}
+        onClick={
+          onSearch
+        }
+      >
+        {loading ? (
+          <>
+            <LoaderCircle
+              className="spin"
+              size={19}
+            />
+            Loading...
+          </>
+        ) : (
+          <>
+            Search recipes
+            <Search size={18} />
+          </>
+        )}
+      </button>
 
       {loading ? (
         <div className="loading-state">
@@ -1265,8 +2155,12 @@ function LibraryView({
       ) : (
         <>
           <div className="library-count">
-            {recipes.length.toLocaleString()}{" "}
-            recipes
+            {Number(
+              total || 0
+            ).toLocaleString()}{" "}
+            {search
+              ? "matching recipes"
+              : "recipes"}
           </div>
 
           <div className="library-grid">
@@ -1274,16 +2168,21 @@ function LibraryView({
               (recipe) => (
                 <button
                   className="library-item"
-                  key={recipe.id}
+                  key={
+                    recipe.id
+                  }
                   onClick={() =>
                     onRecipeClick(
                       recipe
                     )
                   }
+                  type="button"
                 >
                   <div className="library-item-copy">
                     <span>
-                      {recipe.cuisine}
+                      {
+                        recipe.cuisine
+                      }
                     </span>
 
                     <strong>
@@ -1297,13 +2196,17 @@ function LibraryView({
                       recipe.time !==
                         undefined && (
                         <small>
-                          {recipe.time}{" "}
+                          {
+                            recipe.time
+                          }{" "}
                           min
                         </small>
                       )}
                   </div>
 
-                  <ArrowRight size={19} />
+                  <ArrowRight
+                    size={19}
+                  />
                 </button>
               )
             )}
@@ -1312,17 +2215,66 @@ function LibraryView({
           {recipes.length ===
             0 && (
             <div className="empty-state">
-              <Search size={34} />
+              <Search
+                size={34}
+              />
 
               <h3>
-                No recipes match your
-                search
+                No recipes match
+                your search
               </h3>
 
               <p>
-                Try a different recipe
-                name or ingredient.
+                Search for the dish
+                name in the complete
+                recipe library.
               </p>
+            </div>
+          )}
+
+          {pages > 1 && (
+            <div className="library-pagination">
+              <button
+                className="pagination-button"
+                disabled={
+                  page <= 1
+                }
+                onClick={() =>
+                  onPageChange(
+                    page - 1
+                  )
+                }
+                type="button"
+              >
+                <ArrowLeft
+                  size={17}
+                />
+                Previous
+              </button>
+
+              <span>
+                Page {page} of{" "}
+                {pages}
+              </span>
+
+              <button
+                className="pagination-button"
+                disabled={
+                  page >=
+                  pages
+                }
+                onClick={() =>
+                  onPageChange(
+                    page + 1
+                  )
+                }
+                type="button"
+              >
+                Next
+                <ArrowRight
+                  size={17}
+                />
+              </button>
             </div>
           )}
         </>
@@ -1331,6 +2283,11 @@ function LibraryView({
   );
 }
 
+
+/* =========================================================
+   RECIPE DETAIL
+========================================================= */
+
 function RecipeDetailView({
   recipe,
   onBack,
@@ -1338,7 +2295,9 @@ function RecipeDetailView({
   const instructionSteps =
     recipe.instructions
       ? recipe.instructions
-          .split(/\r?\n+/)
+          .split(
+            /\r?\n+/
+          )
           .map((step) =>
             step.trim()
           )
@@ -1367,8 +2326,11 @@ function RecipeDetailView({
       <button
         className="back-button"
         onClick={onBack}
+        type="button"
       >
-        <ArrowLeft size={18} />
+        <ArrowLeft
+          size={18}
+        />
         Back to recipes
       </button>
 
@@ -1390,11 +2352,15 @@ function RecipeDetailView({
                 <Clock3
                   size={17}
                 />
-                {recipe.time} minutes
+                {
+                  recipe.time
+                }{" "}
+                minutes
               </span>
             )}
 
-          {recipe.ingredientCount && (
+          {recipe.ingredientCount >
+            0 && (
             <span>
               <ChefHat
                 size={17}
@@ -1409,19 +2375,26 @@ function RecipeDetailView({
 
         {recipe.whyThisRecipe && (
           <p className="detail-description">
-            {recipe.whyThisRecipe}
+            {
+              recipe.whyThisRecipe
+            }
           </p>
         )}
 
         {recipe.url && (
           <a
             className="source-link"
-            href={recipe.url}
+            href={
+              recipe.url
+            }
             target="_blank"
             rel="noreferrer"
           >
-            View original recipe
-            <ArrowRight size={17} />
+            View original
+            recipe
+            <ArrowRight
+              size={17}
+            />
           </a>
         )}
       </div>
@@ -1434,7 +2407,8 @@ function RecipeDetailView({
             </div>
 
             <h2>
-              Ingredient fit.
+              How this recipe
+              fits.
             </h2>
           </div>
 
@@ -1443,21 +2417,66 @@ function RecipeDetailView({
             <div className="fit-number">
               {coverage}%
               <span>
-                requested match
+                ingredient fit
               </span>
             </div>
           )}
         </div>
 
-        <div className="fit-ingredients">
-          <div>
-            <strong>
-              You already have
-            </strong>
+        <div className="fit-grid">
+          <DetailMetric
+            label="Ingredient fit"
+            value={
+              coverage !==
+              null
+                ? `${coverage}%`
+                : "Available"
+            }
+            percent={
+              coverage
+            }
+          />
 
-            {recipe
-              .matchedIngredients
-              .length > 0 ? (
+          <DetailMetric
+            label="Recipe feasibility"
+            value={scoreLabel(
+              recipe.feasibility
+            )}
+            percent={scorePercent(
+              recipe.feasibility
+            )}
+          />
+
+          <DetailMetric
+            label="Semantic match"
+            value={scoreLabel(
+              recipe.semantic
+            )}
+            percent={scorePercent(
+              recipe.semantic
+            )}
+          />
+
+          <DetailMetric
+            label="Process compatibility"
+            value={scoreLabel(
+              recipe.process
+            )}
+            percent={scorePercent(
+              recipe.process
+            )}
+          />
+        </div>
+
+        {recipe.matchedIngredients
+          .length >
+          0 && (
+          <div className="fit-ingredients">
+            <div>
+              <strong>
+                You already have
+              </strong>
+
               <div className="fit-chip-list">
                 {recipe.matchedIngredients.map(
                   (
@@ -1465,28 +2484,28 @@ function RecipeDetailView({
                   ) => (
                     <span
                       className="fit-chip available"
-                      key={ingredient}
+                      key={
+                        ingredient
+                      }
                     >
                       <Check
                         size={14}
                       />
-                      {ingredient}
+                      {
+                        ingredient
+                      }
                     </span>
                   )
                 )}
               </div>
-            ) : (
-              <p className="fit-empty">
-                None of the requested
-                ingredients are shown
-                as matched.
-              </p>
-            )}
+            </div>
           </div>
+        )}
 
-          {recipe
-            .missingIngredients
-            .length > 0 && (
+        {recipe.missingIngredients
+          .length >
+          0 && (
+          <div className="fit-ingredients">
             <div>
               <strong>
                 Still needed
@@ -1499,25 +2518,74 @@ function RecipeDetailView({
                   ) => (
                     <span
                       className="fit-chip missing"
-                      key={ingredient}
+                      key={
+                        ingredient
+                      }
                     >
-                      + {ingredient}
+                      +{" "}
+                      {
+                        ingredient
+                      }
                     </span>
                   )
                 )}
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
+
+        {recipe.substitutions
+          .length >
+          0 && (
+          <div className="fit-ingredients">
+            <div>
+              <strong>
+                Ingredient
+                substitutions
+              </strong>
+
+              <div className="fit-chip-list">
+                {recipe.substitutions.map(
+                  (
+                    item,
+                    index
+                  ) => (
+                    <span
+                      className="fit-chip available"
+                      key={`${item.requested}-${item.replacement}-${index}`}
+                    >
+                      <Sparkles
+                        size={14}
+                      />
+
+                      {
+                        item.requested
+                      }
+
+                      {" → "}
+
+                      {
+                        item.replacement
+                      }
+                    </span>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="detail-content">
         <div className="detail-column">
           <div className="content-heading">
-            <span>01</span>
+            <span>
+              01
+            </span>
 
             <h2>
-              Ingredient understanding
+              Ingredient
+              understanding
             </h2>
           </div>
 
@@ -1525,8 +2593,9 @@ function RecipeDetailView({
             Ingredient roles are
             estimated from the
             dataset's ingredient
-            frequency, recipe context,
-            and importance signals.
+            frequency, recipe
+            context, and importance
+            signals.
           </p>
 
           <div className="ingredient-role-groups">
@@ -1577,7 +2646,8 @@ function RecipeDetailView({
                               />
                             ) : (
                               "+"
-                            )}{" "}
+                            )}
+
                             {
                               item.ingredient
                             }
@@ -1592,7 +2662,9 @@ function RecipeDetailView({
           </div>
 
           <div className="content-heading">
-            <span>02</span>
+            <span>
+              02
+            </span>
 
             <h2>
               Ingredients
@@ -1601,7 +2673,8 @@ function RecipeDetailView({
 
           <div className="ingredients-detail-list">
             {recipe.ingredients
-              .length > 0 ? (
+              .length >
+            0 ? (
               recipe.ingredients.map(
                 (
                   ingredient,
@@ -1613,14 +2686,17 @@ function RecipeDetailView({
                   >
                     <span />
                     <p>
-                      {ingredient}
+                      {
+                        ingredient
+                      }
                     </p>
                   </div>
                 )
               )
             ) : (
               <p className="muted-text">
-                Ingredient information
+                Ingredient
+                information
                 unavailable.
               </p>
             )}
@@ -1629,7 +2705,9 @@ function RecipeDetailView({
 
         <div className="detail-column instructions-column">
           <div className="content-heading">
-            <span>03</span>
+            <span>
+              03
+            </span>
 
             <h2>
               Instructions
@@ -1650,7 +2728,8 @@ function RecipeDetailView({
                   >
                     <span>
                       {String(
-                        index + 1
+                        index +
+                          1
                       ).padStart(
                         2,
                         "0"
@@ -1673,6 +2752,46 @@ function RecipeDetailView({
         </div>
       </div>
     </section>
+  );
+}
+
+
+/* =========================================================
+   DETAIL METRIC
+========================================================= */
+
+function DetailMetric({
+  label,
+  value,
+  percent,
+}) {
+  return (
+    <div className="detail-metric">
+      <span>
+        {label}
+      </span>
+
+      <strong>
+        {value}
+      </strong>
+
+      {typeof percent ===
+        "number" && (
+        <div className="metric-bar">
+          <span
+            style={{
+              width: `${Math.max(
+                0,
+                Math.min(
+                  100,
+                  percent
+                )
+              )}%`,
+            }}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 

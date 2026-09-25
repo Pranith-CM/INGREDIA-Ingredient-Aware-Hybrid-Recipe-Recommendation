@@ -1,10 +1,37 @@
 # ============================================================
-# ml/evaluate.py
-# FAST FINAL PROXY EVALUATION
+# ml/evaluate.backup.py
+#
+# IEEE-STYLE OFFLINE EVALUATION
+# ------------------------------------------------------------
+# Purpose:
+#   Reproducible held-out evaluation of the recipe recommender.
+#
+# IMPORTANT:
+#   - This file does NOT modify app.py
+#   - This file does NOT modify recommender.py
+#   - This file does NOT modify the frontend
+#   - This file does NOT modify trained models
+#   - This file does NOT modify the dataset
+#
+# Evaluation design:
+#   1. 200 held-out test recipes
+#   2. ~30% of each target recipe's ingredients are hidden
+#   3. Remaining ingredients form the query
+#   4. Same TF-IDF candidate pool is used for every configuration
+#   5. Baseline = TF-IDF
+#   6. Proposed = TF-IDF + semantic + importance + process + feasibility
+#   7. No substitution bonus
+#   8. Relevance is determined independently from ranking scores
+#   9. Proper leave-one-component-out ablation
+#
+# NOTE FOR PAPER:
+#   This is an offline proxy/held-out evaluation, NOT a
+#   human-annotated relevance study.
 # ============================================================
 
 import os
 import re
+import ast
 import pickle
 import warnings
 
@@ -13,16 +40,15 @@ import pandas as pd
 
 warnings.filterwarnings("ignore")
 
+
 # ============================================================
 # PATHS
 # ============================================================
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-DATA_PATH = os.path.join(
-    BASE_DIR,
-    "data",
-    "processed_recipes.csv"
+BASE_DIR = os.path.dirname(
+    os.path.dirname(
+        os.path.abspath(__file__)
+    )
 )
 
 TFIDF_PATH = os.path.join(
@@ -79,34 +105,121 @@ OUTPUT_PATH = os.path.join(
     "evaluation_results.csv"
 )
 
+ABLATION_OUTPUT_PATH = os.path.join(
+    BASE_DIR,
+    "data",
+    "ablation_results.csv"
+)
+
+
 # ============================================================
-# CONFIG
+# CONFIGURATION
 # ============================================================
 
-TOP_K = 5
+MAX_EVALUATION_RECIPES = 200
+
 CANDIDATE_K = 100
-MAX_EVALUATION_RECIPES = 100
+
+TOP_K_MAIN = 5
+
+TOP_K_EVAL = 10
+
 RANDOM_STATE = 42
 
+# A candidate is considered binary-relevant when its
+# ingredient similarity to the held-out target reaches
+# this threshold.
+#
+# This threshold is deliberately independent from the
+# recommender's ranking score.
+RELEVANCE_THRESHOLD = 0.50
+
+
 # ============================================================
-# HELPERS
+# FULL PROPOSED SYSTEM
+#
+# Five components only.
+#
+# TF-IDF       0.30
+# Semantic     0.25
+# Importance   0.15
+# Process      0.10
+# Feasibility  0.20
+#
+# Total        1.00
+#
+# There is NO substitution component.
+# ============================================================
+
+FULL_WEIGHTS = {
+    "tfidf": 0.30,
+    "semantic": 0.25,
+    "importance": 0.15,
+    "process": 0.10,
+    "feasibility": 0.20
+}
+
+
+# ============================================================
+# CONFIGURATION DEFINITIONS
+# ============================================================
+
+CONFIGURATIONS = [
+    "baseline",
+    "full",
+    "no_semantic",
+    "no_importance",
+    "no_process",
+    "no_feasibility"
+]
+
+
+# ============================================================
+# INGREDIENT CLEANING
 # ============================================================
 
 def clean_ingredient(text):
+
     if text is None:
         return ""
 
     text = str(text).lower().strip()
 
-    text = re.sub(r"\([^)]*\)", " ", text)
-    text = re.sub(r"\[[^\]]*\]", " ", text)
+    text = re.sub(
+        r"\([^)]*\)",
+        " ",
+        text
+    )
 
-    text = text.replace("-", " ")
-    text = re.sub(r"[^a-zA-Z\s]", " ", text)
-    text = re.sub(r"\s+", " ", text)
+    text = re.sub(
+        r"\[[^\]]*\]",
+        " ",
+        text
+    )
+
+    text = text.replace(
+        "-",
+        " "
+    )
+
+    text = re.sub(
+        r"[^a-zA-Z\s]",
+        " ",
+        text
+    )
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text
+    )
 
     return text.strip()
 
+
+# ============================================================
+# PARSE INGREDIENTS
+# ============================================================
 
 def parse_ingredients(value):
 
@@ -117,33 +230,52 @@ def parse_ingredients(value):
         values = value
 
     else:
+
         text = str(value).strip()
 
         if not text:
             return set()
 
-        if text.startswith("[") and text.endswith("]"):
+        if (
+            text.startswith("[")
+            and text.endswith("]")
+        ):
+
             try:
-                import ast
 
-                parsed = ast.literal_eval(text)
+                parsed = ast.literal_eval(
+                    text
+                )
 
-                if isinstance(parsed, list):
+                if isinstance(
+                    parsed,
+                    list
+                ):
                     values = parsed
                 else:
                     values = [text]
 
             except Exception:
-                values = re.split(r",|;|\|", text)
+
+                values = re.split(
+                    r",|;|\|",
+                    text
+                )
 
         else:
-            values = re.split(r",|;|\|", text)
+
+            values = re.split(
+                r",|;|\|",
+                text
+            )
 
     result = set()
 
     for item in values:
 
-        cleaned = clean_ingredient(item)
+        cleaned = clean_ingredient(
+            item
+        )
 
         if cleaned:
             result.add(cleaned)
@@ -151,7 +283,13 @@ def parse_ingredients(value):
     return result
 
 
-def ingredient_tokens(ingredient):
+# ============================================================
+# INGREDIENT TOKENS
+# ============================================================
+
+def ingredient_tokens(
+    ingredient
+):
 
     return {
         token
@@ -162,13 +300,22 @@ def ingredient_tokens(ingredient):
     }
 
 
+# ============================================================
+# RECIPE INGREDIENTS
+# ============================================================
+
 def get_recipe_ingredients(row):
 
     if "IngredientList" in row.index:
 
-        value = row["IngredientList"]
+        value = row[
+            "IngredientList"
+        ]
 
-        if isinstance(value, list):
+        if isinstance(
+            value,
+            list
+        ):
 
             return {
                 clean_ingredient(x)
@@ -179,20 +326,24 @@ def get_recipe_ingredients(row):
     if "ProcessedIngredients" in row.index:
 
         return parse_ingredients(
-            row["ProcessedIngredients"]
+            row[
+                "ProcessedIngredients"
+            ]
         )
 
     if "Cleaned-Ingredients" in row.index:
 
         return parse_ingredients(
-            row["Cleaned-Ingredients"]
+            row[
+                "Cleaned-Ingredients"
+            ]
         )
 
     return set()
 
 
 # ============================================================
-# REQUESTED INGREDIENT COVERAGE
+# INGREDIENT COVERAGE
 # ============================================================
 
 def requested_ingredient_coverage(
@@ -206,8 +357,10 @@ def requested_ingredient_coverage(
         if clean_ingredient(x)
     }
 
-    recipe_ingredients = get_recipe_ingredients(
-        recipe
+    recipe_ingredients = (
+        get_recipe_ingredients(
+            recipe
+        )
     )
 
     if not requested:
@@ -222,20 +375,26 @@ def requested_ingredient_coverage(
             matched += 1
             continue
 
-        requested_tokens = ingredient_tokens(
-            item
+        requested_tokens = (
+            ingredient_tokens(item)
         )
 
-        for recipe_item in recipe_ingredients:
+        for recipe_item in (
+            recipe_ingredients
+        ):
 
-            recipe_tokens = ingredient_tokens(
-                recipe_item
+            recipe_tokens = (
+                ingredient_tokens(
+                    recipe_item
+                )
             )
 
             if (
                 requested_tokens
-                and requested_tokens <= recipe_tokens
+                and requested_tokens
+                <= recipe_tokens
             ):
+
                 matched += 1
                 break
 
@@ -243,101 +402,186 @@ def requested_ingredient_coverage(
 
 
 # ============================================================
-# PROXY RELEVANCE
+# RECIPE INGREDIENT SIMILARITY
+#
+# This is used for the held-out relevance definition.
+#
+# It is deliberately independent of the ranking score.
 # ============================================================
 
-def relevance_score(
-    query_ingredients,
-    recipe
+def ingredient_similarity(
+    recipe_a,
+    recipe_b
 ):
 
-    query_tokens = set()
-
-    for ingredient in query_ingredients:
-
-        query_tokens.update(
-            ingredient_tokens(ingredient)
+    ingredients_a = (
+        get_recipe_ingredients(
+            recipe_a
         )
+    )
 
-    recipe_tokens = set()
-
-    for ingredient in get_recipe_ingredients(
-        recipe
-    ):
-
-        recipe_tokens.update(
-            ingredient_tokens(ingredient)
+    ingredients_b = (
+        get_recipe_ingredients(
+            recipe_b
         )
+    )
 
-    if not query_tokens:
+    if not ingredients_a:
         return 0.0
 
-    return (
-        len(query_tokens & recipe_tokens)
-        / len(query_tokens)
+    matched = 0
+
+    for item_a in ingredients_a:
+
+        if item_a in ingredients_b:
+
+            matched += 1
+            continue
+
+        tokens_a = ingredient_tokens(
+            item_a
+        )
+
+        for item_b in ingredients_b:
+
+            tokens_b = ingredient_tokens(
+                item_b
+            )
+
+            if (
+                tokens_a
+                and tokens_a <= tokens_b
+            ):
+
+                matched += 1
+                break
+
+    return matched / len(
+        ingredients_a
     )
 
 
 # ============================================================
-# NDCG
+# NORMALIZE EMBEDDINGS
 # ============================================================
 
-def dcg(scores):
+def normalize_matrix(
+    matrix
+):
 
-    total = 0.0
+    norms = np.linalg.norm(
+        matrix,
+        axis=1,
+        keepdims=True
+    )
 
-    for rank, score in enumerate(
-        scores,
-        start=1
-    ):
+    norms[norms == 0] = 1.0
 
-        total += (
-            score /
-            np.log2(rank + 1)
+    return matrix / norms
+
+
+# ============================================================
+# QUERY EMBEDDING
+# ============================================================
+
+def make_query_embedding(
+    indices,
+    embeddings
+):
+
+    if not indices:
+
+        return np.zeros(
+            embeddings.shape[1]
         )
 
-    return total
+    vector = np.mean(
+        embeddings[indices],
+        axis=0
+    )
+
+    norm = np.linalg.norm(
+        vector
+    )
+
+    if norm == 0:
+        return vector
+
+    return vector / norm
 
 
-def ndcg_at_k(
-    relevances,
-    k=5
+# ============================================================
+# QUERY TEXT
+# ============================================================
+
+def query_text(
+    ingredients
 ):
+
+    return " ".join(
+        clean_ingredient(x)
+        for x in ingredients
+        if clean_ingredient(x)
+    )
+
+# ============================================================
+# NDCG@K
+# ============================================================
+
+def ndcg_at_k(relevances, k):
+    """
+    Calculate Normalized Discounted Cumulative Gain at K.
+    Relevances are continuous values in [0, 1].
+    """
+
+    relevances = list(relevances[:k])
 
     if not relevances:
         return 0.0
 
-    actual = np.asarray(
-        relevances[:k],
-        dtype=float
+    dcg = 0.0
+
+    for rank, relevance in enumerate(
+        relevances,
+        start=1
+    ):
+        dcg += (
+            relevance
+            / np.log2(rank + 1)
+        )
+
+    ideal_relevances = sorted(
+        relevances,
+        reverse=True
     )
 
-    ideal = np.sort(
-        np.asarray(
-            relevances,
-            dtype=float
-        )
-    )[::-1][:k]
+    ideal_dcg = 0.0
 
-    actual_dcg = dcg(actual)
-    ideal_dcg = dcg(ideal)
+    for rank, relevance in enumerate(
+        ideal_relevances,
+        start=1
+    ):
+        ideal_dcg += (
+            relevance
+            / np.log2(rank + 1)
+        )
 
     if ideal_dcg == 0:
-
         return 0.0
 
-    return actual_dcg / ideal_dcg
-
-
+    return dcg / ideal_dcg
 # ============================================================
 # LOAD MODELS
 # ============================================================
 
-print("=" * 70)
-print("FAST FINAL RECIPE RECOMMENDATION EVALUATION")
-print("=" * 70)
+print()
+print("=" * 82)
+print("IEEE-STYLE OFFLINE RECIPE RECOMMENDER EVALUATION")
+print("=" * 82)
 
-print("\nLoading models...")
+print()
+print("Loading models...")
+
 
 with open(
     TFIDF_PATH,
@@ -371,22 +615,37 @@ with open(
     test_recipes = pickle.load(f)
 
 
+train_recipes = (
+    train_recipes.reset_index(
+        drop=True
+    )
+)
+
+test_recipes = (
+    test_recipes.reset_index(
+        drop=True
+    )
+)
+
+
 print(
-    f"Training recipes: {len(train_recipes)}"
+    f"Training recipes : "
+    f"{len(train_recipes)}"
 )
 
 print(
-    f"Test recipes:     {len(test_recipes)}"
+    f"Test recipes     : "
+    f"{len(test_recipes)}"
 )
 
 
 # ============================================================
-# LOAD PRECOMPUTED EMBEDDINGS
+# LOAD EMBEDDINGS
 # ============================================================
 
-print(
-    "\nLoading precomputed embeddings..."
-)
+print()
+print("Loading precomputed embeddings...")
+
 
 train_semantic = np.load(
     TRAIN_SEMANTIC_PATH
@@ -404,24 +663,69 @@ test_process = np.load(
     TEST_PROCESS_PATH
 )
 
+
 print(
-    f"Semantic embeddings: "
+    f"Semantic embeddings : "
     f"{train_semantic.shape}"
 )
 
 print(
-    f"Process embeddings:  "
+    f"Process embeddings  : "
     f"{train_process.shape}"
 )
 
 
 # ============================================================
-# PRECOMPUTE TF-IDF
+# SANITY CHECK EMBEDDING ALIGNMENT
 # ============================================================
 
-print(
-    "\nPrecomputing TF-IDF..."
-)
+if len(train_recipes) != len(
+    train_semantic
+):
+
+    raise ValueError(
+        "Training semantic embeddings "
+        "do not match train_recipes length."
+    )
+
+
+if len(train_recipes) != len(
+    train_process
+):
+
+    raise ValueError(
+        "Training process embeddings "
+        "do not match train_recipes length."
+    )
+
+
+if len(test_recipes) != len(
+    test_semantic
+):
+
+    raise ValueError(
+        "Test semantic embeddings "
+        "do not match test_recipes length."
+    )
+
+
+if len(test_recipes) != len(
+    test_process
+):
+
+    raise ValueError(
+        "Test process embeddings "
+        "do not match test_recipes length."
+    )
+
+
+# ============================================================
+# TF-IDF
+# ============================================================
+
+print()
+print("Precomputing TF-IDF...")
+
 
 train_text = (
     train_recipes[
@@ -432,109 +736,76 @@ train_text = (
     .tolist()
 )
 
+
 train_tfidf = vectorizer.transform(
     train_text
 )
 
-print(
-    f"TF-IDF matrix: {train_tfidf.shape}"
-)
-
-
-# ============================================================
-# NORMALIZE EMBEDDINGS
-# ============================================================
-
-def normalize_matrix(matrix):
-
-    norms = np.linalg.norm(
-        matrix,
-        axis=1,
-        keepdims=True
-    )
-
-    norms[norms == 0] = 1.0
-
-    return matrix / norms
-
-
-train_semantic_norm = normalize_matrix(
-    train_semantic
-)
-
-train_process_norm = normalize_matrix(
-    train_process
-)
-
-
-# ============================================================
-# QUERY EMBEDDING
-# ============================================================
-
-def make_query_embedding(
-    indices,
-    embeddings
-):
-
-    if not indices:
-
-        return np.zeros(
-            embeddings.shape[1]
-        )
-
-    vector = np.mean(
-        embeddings[indices],
-        axis=0
-    )
-
-    norm = np.linalg.norm(vector)
-
-    if norm == 0:
-
-        return vector
-
-    return vector / norm
-
-
-# ============================================================
-# BUILD INGREDIENT VOCABULARY
-# ============================================================
 
 print(
-    "\nBuilding ingredient index..."
+    f"TF-IDF matrix : "
+    f"{train_tfidf.shape}"
 )
+
+
+# ============================================================
+# NORMALIZED EMBEDDINGS
+# ============================================================
+
+train_semantic_norm = (
+    normalize_matrix(
+        train_semantic
+    )
+)
+
+train_process_norm = (
+    normalize_matrix(
+        train_process
+    )
+)
+
+
+# ============================================================
+# INGREDIENT INDEX
+# ============================================================
+
+print()
+print("Building ingredient index...")
+
 
 ingredient_to_train_indices = {}
 
-for index, row in train_recipes.iterrows():
 
-    ingredients = get_recipe_ingredients(
-        row
+for index, row in (
+    train_recipes.iterrows()
+):
+
+    ingredients = (
+        get_recipe_ingredients(
+            row
+        )
     )
 
     for ingredient in ingredients:
 
-        if ingredient not in ingredient_to_train_indices:
+        ingredient_to_train_indices.setdefault(
+            ingredient,
+            []
+        ).append(index)
 
-            ingredient_to_train_indices[
-                ingredient
-            ] = []
-
-        ingredient_to_train_indices[
-            ingredient
-        ].append(index)
 
 print(
-    f"Unique training ingredients: "
+    f"Unique training ingredients : "
     f"{len(ingredient_to_train_indices)}"
 )
 
 
 # ============================================================
-# INGREDIENT IMPORTANCE
+# INGREDIENT FREQUENCY
 # ============================================================
 
 ingredient_frequency = {}
+
 
 for ingredient, indices in (
     ingredient_to_train_indices.items()
@@ -550,17 +821,22 @@ max_frequency = max(
 )
 
 
+# ============================================================
+# INGREDIENT IMPORTANCE
+# ============================================================
+
 def importance_score(
     query,
     recipe
 ):
 
-    recipe_ingredients = get_recipe_ingredients(
-        recipe
+    recipe_ingredients = (
+        get_recipe_ingredients(
+            recipe
+        )
     )
 
     if not recipe_ingredients:
-
         return 0.0
 
     scores = []
@@ -571,46 +847,38 @@ def importance_score(
             ingredient
         )
 
-        frequency = ingredient_frequency.get(
-            ingredient,
-            max_frequency
+        frequency = (
+            ingredient_frequency.get(
+                ingredient,
+                max_frequency
+            )
         )
 
-        rarity = 1.0 - (
+        rarity = (
+            1.0
+            -
             frequency / max_frequency
         )
 
         if ingredient in recipe_ingredients:
 
             scores.append(
-                0.5 + 0.5 * rarity
+                0.5
+                +
+                0.5 * rarity
             )
 
         else:
 
-            scores.append(0.0)
+            scores.append(
+                0.0
+            )
 
     if not scores:
-
         return 0.0
 
     return float(
         np.mean(scores)
-    )
-
-
-# ============================================================
-# QUERY TEXT
-# ============================================================
-
-def query_text(
-    ingredients
-):
-
-    return " ".join(
-        clean_ingredient(x)
-        for x in ingredients
-        if clean_ingredient(x)
     )
 
 
@@ -622,19 +890,25 @@ def retrieve_candidates(
     query
 ):
 
-    text = query_text(query)
+    text = query_text(
+        query
+    )
 
-    query_vector = vectorizer.transform(
-        [text]
+    query_vector = (
+        vectorizer.transform(
+            [text]
+        )
+    )
+
+    n_neighbors = min(
+        CANDIDATE_K,
+        len(train_recipes)
     )
 
     distances, indices = (
         knn_model.kneighbors(
             query_vector,
-            n_neighbors=min(
-                CANDIDATE_K,
-                len(train_recipes)
-            )
+            n_neighbors=n_neighbors
         )
     )
 
@@ -648,9 +922,12 @@ def retrieve_candidates(
         candidates.append(
             {
                 "index": int(index),
+
                 "tfidf": max(
                     0.0,
-                    1.0 - float(distance)
+                    1.0
+                    -
+                    float(distance)
                 )
             }
         )
@@ -659,17 +936,13 @@ def retrieve_candidates(
 
 
 # ============================================================
-# FAST RANKING
+# COMPONENT SCORES
 # ============================================================
 
-def rank_candidates(
+def score_candidates(
     query,
     candidates
 ):
-
-    # --------------------------------------------
-    # Query semantic embedding
-    # --------------------------------------------
 
     semantic_indices = []
 
@@ -680,8 +953,7 @@ def rank_candidates(
         )
 
         indices = (
-            ingredient_to_train_indices
-            .get(
+            ingredient_to_train_indices.get(
                 ingredient,
                 []
             )
@@ -693,47 +965,66 @@ def rank_candidates(
                 indices[0]
             )
 
-    # If exact ingredient embeddings are unavailable,
-    # semantic signal falls back to the candidate's
-    # precomputed semantic representation.
 
     query_semantic = None
 
     if semantic_indices:
 
-        query_semantic = make_query_embedding(
-            semantic_indices,
-            train_semantic_norm
+        query_semantic = (
+            make_query_embedding(
+                semantic_indices,
+                train_semantic_norm
+            )
         )
 
-    # --------------------------------------------
-    # Process query embedding
-    # --------------------------------------------
 
-    query_process = query_semantic
+    query_process = None
+
+    if semantic_indices:
+
+        query_process = (
+            make_query_embedding(
+                semantic_indices,
+                train_process_norm
+            )
+        )
+
 
     scored = []
 
+
     for candidate in candidates:
 
-        index = candidate["index"]
+        index = candidate[
+            "index"
+        ]
 
         row = train_recipes.iloc[
             index
         ]
 
-        tfidf = candidate["tfidf"]
 
-        # ----------------------------------------
+        # ----------------------------------------------------
+        # TF-IDF
+        # ----------------------------------------------------
+
+        tfidf = candidate[
+            "tfidf"
+        ]
+
+
+        # ----------------------------------------------------
         # Semantic similarity
-        # ----------------------------------------
+        # ----------------------------------------------------
 
         if query_semantic is not None:
 
             semantic = float(
                 np.dot(
                     query_semantic,
-                    train_semantic_norm[index]
+                    train_semantic_norm[
+                        index
+                    ]
                 )
             )
 
@@ -749,16 +1040,19 @@ def rank_candidates(
 
             semantic = 0.0
 
-        # ----------------------------------------
+
+        # ----------------------------------------------------
         # Process similarity
-        # ----------------------------------------
+        # ----------------------------------------------------
 
         if query_process is not None:
 
             process = float(
                 np.dot(
                     query_process,
-                    train_process_norm[index]
+                    train_process_norm[
+                        index
+                    ]
                 )
             )
 
@@ -774,115 +1068,30 @@ def rank_candidates(
 
             process = 0.0
 
-        # ----------------------------------------
-        # Importance
-        # ----------------------------------------
 
-        importance = importance_score(
-            query,
-            row
+        # ----------------------------------------------------
+        # Ingredient importance
+        # ----------------------------------------------------
+
+        importance = (
+            importance_score(
+                query,
+                row
+            )
         )
 
-        # ----------------------------------------
+
+        # ----------------------------------------------------
         # Feasibility
-        # ----------------------------------------
+        # ----------------------------------------------------
 
-        feasibility = requested_ingredient_coverage(
-            query,
-            row
+        feasibility = (
+            requested_ingredient_coverage(
+                query,
+                row
+            )
         )
 
-        # ----------------------------------------
-        # Substitution proxy
-        #
-        # We intentionally do NOT call the expensive
-        # contextual substitution model here.
-        #
-        # B5 receives a conservative substitution
-        # signal based on semantic similarity only.
-        # ----------------------------------------
-
-        substitution = (
-            semantic
-            if feasibility < 1.0
-            else 0.0
-        )
-
-        # ----------------------------------------
-        # B0
-        # ----------------------------------------
-
-        b0 = tfidf
-
-        # ----------------------------------------
-        # B1
-        # ----------------------------------------
-
-        b1 = (
-            0.55 * tfidf
-            +
-            0.45 * semantic
-        )
-
-        # ----------------------------------------
-        # B2
-        # ----------------------------------------
-
-        b2 = (
-            0.45 * tfidf
-            +
-            0.35 * semantic
-            +
-            0.20 * importance
-        )
-
-        # ----------------------------------------
-        # B3
-        # ----------------------------------------
-
-        b3 = (
-            0.40 * tfidf
-            +
-            0.30 * semantic
-            +
-            0.15 * importance
-            +
-            0.15 * process
-        )
-
-        # ----------------------------------------
-        # B4
-        # ----------------------------------------
-
-        b4 = (
-            0.30 * tfidf
-            +
-            0.25 * semantic
-            +
-            0.15 * importance
-            +
-            0.10 * process
-            +
-            0.20 * feasibility
-        )
-
-        # ----------------------------------------
-        # B5
-        # ----------------------------------------
-
-        b5 = (
-            0.30 * tfidf
-            +
-            0.25 * semantic
-            +
-            0.15 * importance
-            +
-            0.10 * process
-            +
-            0.10 * feasibility
-            +
-            0.10 * substitution
-        )
 
         scored.append(
             {
@@ -891,29 +1100,128 @@ def rank_candidates(
                 "semantic": semantic,
                 "importance": importance,
                 "process": process,
-                "feasibility": feasibility,
-                "substitution": substitution,
-                "B0": b0,
-                "B1": b1,
-                "B2": b2,
-                "B3": b3,
-                "B4": b4,
-                "B5": b5
+                "feasibility": feasibility
             }
         )
+
 
     return scored
 
 
 # ============================================================
-# EVALUATION CASES
+# WEIGHT UTILITIES
 # ============================================================
 
+def normalized_weights(
+    removed=None
+):
+
+    weights = dict(
+        FULL_WEIGHTS
+    )
+
+    if removed is not None:
+
+        weights.pop(
+            removed,
+            None
+        )
+
+    total = sum(
+        weights.values()
+    )
+
+    if total <= 0:
+
+        raise ValueError(
+            "Invalid evaluation weights."
+        )
+
+    return {
+        key: value / total
+        for key, value in weights.items()
+    }
+
+
+# ============================================================
+# CONFIGURATION SCORE
+# ============================================================
+
+def configuration_score(
+    item,
+    configuration
+):
+
+    if configuration == "baseline":
+
+        return item[
+            "tfidf"
+        ]
+
+
+    if configuration == "full":
+
+        weights = normalized_weights()
+
+    elif configuration == "no_semantic":
+
+        weights = normalized_weights(
+            "semantic"
+        )
+
+    elif configuration == "no_importance":
+
+        weights = normalized_weights(
+            "importance"
+        )
+
+    elif configuration == "no_process":
+
+        weights = normalized_weights(
+            "process"
+        )
+
+    elif configuration == "no_feasibility":
+
+        weights = normalized_weights(
+            "feasibility"
+        )
+
+    else:
+
+        raise ValueError(
+            f"Unknown configuration: "
+            f"{configuration}"
+        )
+
+
+    score = 0.0
+
+    for component, weight in (
+        weights.items()
+    ):
+
+        score += (
+            weight
+            *
+            item[component]
+        )
+
+    return score
+
+
+# ============================================================
+# BUILD HELD-OUT EVALUATION CASES
+# ============================================================
+
+print()
 print(
-    "\nBuilding evaluation cases..."
+    "Building held-out evaluation cases..."
 )
 
+
 sample = test_recipes.copy()
+
 
 if len(sample) > MAX_EVALUATION_RECIPES:
 
@@ -922,105 +1230,127 @@ if len(sample) > MAX_EVALUATION_RECIPES:
         random_state=RANDOM_STATE
     )
 
-evaluation_cases = []
 
 rng = np.random.default_rng(
     RANDOM_STATE
 )
 
-for _, recipe in sample.iterrows():
 
-    ingredients = sorted(
-        get_recipe_ingredients(recipe)
+evaluation_cases = []
+
+
+for target_position, (
+    _, target_recipe
+) in enumerate(
+    sample.iterrows()
+):
+
+    target_ingredients = sorted(
+        get_recipe_ingredients(
+            target_recipe
+        )
     )
 
-    if len(ingredients) < 2:
-
+    if len(target_ingredients) < 2:
         continue
+
 
     hide_count = max(
         1,
-        int(round(
-            len(ingredients) * 0.30
-        ))
+        int(
+            round(
+                len(target_ingredients)
+                * 0.30
+            )
+        )
     )
+
 
     hide_count = min(
         hide_count,
-        len(ingredients) - 1
+        len(target_ingredients) - 1
     )
 
+
     hidden_indices = rng.choice(
-        len(ingredients),
+        len(target_ingredients),
         size=hide_count,
         replace=False
     )
 
+
     hidden = {
-        ingredients[i]
+        target_ingredients[i]
         for i in hidden_indices
     }
 
+
     query = [
         ingredient
-        for ingredient in ingredients
+        for ingredient in target_ingredients
         if ingredient not in hidden
     ]
 
-    if query:
 
-        evaluation_cases.append(
-            {
-                "query": query
-            }
-        )
+    if not query:
+        continue
+
+
+    evaluation_cases.append(
+        {
+            "target": target_recipe,
+            "query": query
+        }
+    )
+
 
 print(
-    f"Evaluation cases: "
+    f"Valid held-out cases : "
     f"{len(evaluation_cases)}"
 )
 
-print(
-    "\nNOTE: This is a synthetic proxy evaluation."
-)
+
+if len(evaluation_cases) < 100:
+
+    raise ValueError(
+        "Too few valid held-out evaluation cases. "
+        "Check the test dataset and ingredient columns."
+    )
+
 
 # ============================================================
-# EVALUATE
+# METRIC STORAGE
 # ============================================================
 
-variants = [
-    "B0",
-    "B1",
-    "B2",
-    "B3",
-    "B4",
-    "B5"
+metric_names = [
+    "precision5",
+    "precision10",
+    "recall10",
+    "ndcg10",
+    "coverage",
+    "feasibility"
 ]
 
+
 metric_storage = {
-    variant: {
-        "relevance": [],
-        "precision": [],
-        "ndcg": [],
-        "coverage": [],
-        "missing": [],
-        "feasible": []
+
+    configuration: {
+        metric: []
+        for metric in metric_names
     }
-    for variant in variants
+
+    for configuration in CONFIGURATIONS
 }
 
 
-print(
-    "\n" + "=" * 70
-)
+# ============================================================
+# EVALUATION LOOP
+# ============================================================
 
-print(
-    "STARTING FAST EVALUATION"
-)
-
-print(
-    "=" * 70
-)
+print()
+print("=" * 82)
+print("RUNNING HELD-OUT EVALUATION")
+print("=" * 82)
 
 
 for case_number, case in enumerate(
@@ -1028,49 +1358,167 @@ for case_number, case in enumerate(
     start=1
 ):
 
-    query = case["query"]
+    query = case[
+        "query"
+    ]
+
+    target_recipe = case[
+        "target"
+    ]
+
+
+    # --------------------------------------------------------
+    # SAME CANDIDATE POOL FOR ALL CONFIGURATIONS
+    # --------------------------------------------------------
 
     candidates = retrieve_candidates(
         query
     )
 
-    scored = rank_candidates(
+
+    # --------------------------------------------------------
+    # COMPONENT SCORES
+    # --------------------------------------------------------
+
+    scored = score_candidates(
         query,
         candidates
     )
 
-    # Calculate relevance for every candidate
-    # once and reuse it.
+
+    # --------------------------------------------------------
+    # INDEPENDENT GROUND-TRUTH-LIKE RELEVANCE
+    #
+    # Compare every retrieved recipe against the held-out
+    # target recipe, NOT against its ranking score.
+    # --------------------------------------------------------
 
     relevance_map = {}
 
+
     for item in scored:
 
-        index = item["index"]
+        index = item[
+            "index"
+        ]
 
-        relevance_map[index] = (
-            relevance_score(
-                query,
-                train_recipes.iloc[index]
-            )
+        candidate_recipe = (
+            train_recipes.iloc[
+                index
+            ]
         )
 
-    for variant in variants:
+        relevance = ingredient_similarity(
+            target_recipe,
+            candidate_recipe
+        )
+
+        relevance_map[
+            index
+        ] = relevance
+
+
+    # --------------------------------------------------------
+    # Evaluate every configuration
+    # --------------------------------------------------------
+
+    for configuration in CONFIGURATIONS:
 
         ranked = sorted(
             scored,
-            key=lambda x: x[variant],
+            key=lambda item:
+                configuration_score(
+                    item,
+                    configuration
+                ),
             reverse=True
         )
 
-        top = ranked[:TOP_K]
 
-        top_relevances = [
+        # ====================================================
+        # TOP 5
+        # ====================================================
+
+        top5 = ranked[
+            :TOP_K_MAIN
+        ]
+
+
+        relevances5 = [
             relevance_map[
                 item["index"]
             ]
-            for item in top
+            for item in top5
         ]
+
+
+        relevant5 = sum(
+            relevance >= RELEVANCE_THRESHOLD
+            for relevance in relevances5
+        )
+
+
+        precision5 = (
+            relevant5
+            /
+            TOP_K_MAIN
+        )
+
+
+        metric_storage[
+            configuration
+        ][
+            "precision5"
+        ].append(
+            precision5
+        )
+
+
+        # ====================================================
+        # TOP 10
+        # ====================================================
+
+        top10 = ranked[
+            :TOP_K_EVAL
+        ]
+
+
+        relevances10 = [
+            relevance_map[
+                item["index"]
+            ]
+            for item in top10
+        ]
+
+
+        relevant10 = sum(
+            relevance >= RELEVANCE_THRESHOLD
+            for relevance in relevances10
+        )
+
+
+        precision10 = (
+            relevant10
+            /
+            TOP_K_EVAL
+        )
+
+
+        metric_storage[
+            configuration
+        ][
+            "precision10"
+        ].append(
+            precision10
+        )
+
+
+        # ====================================================
+        # RECALL@10
+        #
+        # Relevant items are defined within the fixed
+        # candidate pool.
+        # ====================================================
 
         all_relevances = [
             relevance_map[
@@ -1079,76 +1527,142 @@ for case_number, case in enumerate(
             for item in ranked
         ]
 
-        # Mean relevance
-        metric_storage[
-            variant
-        ]["relevance"].append(
-            np.mean(
-                top_relevances
+
+        total_relevant = sum(
+            relevance >= RELEVANCE_THRESHOLD
+            for relevance in all_relevances
+        )
+
+
+        if total_relevant > 0:
+
+            recall10 = (
+                relevant10
+                /
+                total_relevant
             )
-        )
 
-        # Precision@5
-        relevant_count = sum(
-            score > 0
-            for score in top_relevances
-        )
+        else:
+
+            recall10 = 0.0
+
 
         metric_storage[
-            variant
-        ]["precision"].append(
-            relevant_count / TOP_K
+            configuration
+        ][
+            "recall10"
+        ].append(
+            recall10
         )
 
-        # NDCG@5
+
+        # ====================================================
+        # NDCG@10
+        #
+        # Uses graded relevance rather than binary labels.
+        # ====================================================
+
+        ndcg10 = ndcg_at_k(
+            all_relevances,
+            TOP_K_EVAL
+        )
+
+
         metric_storage[
-            variant
-        ]["ndcg"].append(
-            ndcg_at_k(
-                all_relevances,
-                TOP_K
-            )
+            configuration
+        ][
+            "ndcg10"
+        ].append(
+            ndcg10
         )
 
-        # Requested ingredient coverage
-        coverages = [
-            requested_ingredient_coverage(
-                query,
+
+        # ====================================================
+        # INGREDIENT COVERAGE
+        # ====================================================
+
+        coverages = []
+
+
+        for item in top10:
+
+            recipe = (
                 train_recipes.iloc[
                     item["index"]
                 ]
             )
-            for item in top
-        ]
 
-        metric_storage[
-            variant
-        ]["coverage"].append(
-            np.mean(coverages)
-        )
 
-        # Missing ingredient rate
-        metric_storage[
-            variant
-        ]["missing"].append(
-            1.0 - np.mean(coverages)
-        )
-
-        # Fully feasible recommendations
-        metric_storage[
-            variant
-        ]["feasible"].append(
-            np.mean(
-                [
-                    coverage == 1.0
-                    for coverage in coverages
-                ]
+            coverage = (
+                requested_ingredient_coverage(
+                    query,
+                    recipe
+                )
             )
+
+
+            coverages.append(
+                coverage
+            )
+
+
+        mean_coverage = (
+            float(
+                np.mean(
+                    coverages
+                )
+            )
+            if coverages
+            else 0.0
         )
+
+
+        metric_storage[
+            configuration
+        ][
+            "coverage"
+        ].append(
+            mean_coverage
+        )
+
+
+        # ====================================================
+        # FEASIBILITY
+        #
+        # A recommendation is fully feasible when it covers
+        # all requested ingredients.
+        # ====================================================
+
+        feasible_count = sum(
+            coverage >= 0.80
+            for coverage in coverages
+        )
+
+
+        feasibility = (
+            feasible_count
+            /
+            TOP_K_EVAL
+        )
+
+
+        metric_storage[
+            configuration
+        ][
+            "feasibility"
+        ].append(
+            feasibility
+        )
+
+
+    # --------------------------------------------------------
+    # PROGRESS
+    # --------------------------------------------------------
 
     if (
-        case_number % 10 == 0
-        or case_number == len(
+        case_number % 20 == 0
+        or
+        case_number == len(
             evaluation_cases
         )
     ):
@@ -1161,97 +1675,389 @@ for case_number, case in enumerate(
 
 
 # ============================================================
-# RESULTS
+# AVERAGING
 # ============================================================
 
-results = []
+def average_metric(
+    configuration,
+    metric
+):
 
-for variant in variants:
+    values = metric_storage[
+        configuration
+    ][metric]
 
-    storage = metric_storage[
-        variant
-    ]
+    if not values:
+        return 0.0
 
-    results.append(
+    return float(
+        np.mean(values)
+    )
+
+
+# ============================================================
+# IMPROVEMENT
+# ============================================================
+
+def improvement_percent(
+    baseline,
+    proposed
+):
+
+    if baseline == 0:
+
+        if proposed == 0:
+            return 0.0
+
+        return np.nan
+
+    return (
+            proposed
+            -
+            baseline
+    ) * 100.0
+
+
+# ============================================================
+# TABLE 1
+#
+# Metric | Baseline | Proposed | Improvement
+# ============================================================
+
+table1_rows = []
+
+
+table1_metric_map = [
+
+    (
+        "Precision@5",
+        "precision5"
+    ),
+
+    (
+        "Recall@10",
+        "recall10"
+    ),
+
+    (
+        "NDCG@10",
+        "ndcg10"
+    ),
+
+    (
+        "Ingredient Coverage",
+        "coverage"
+    ),
+
+    (
+        "Feasibility",
+        "feasibility"
+    )
+]
+
+
+for display_name, metric_name in (
+    table1_metric_map
+):
+
+    baseline = average_metric(
+        "baseline",
+        metric_name
+    )
+
+    proposed = average_metric(
+        "full",
+        metric_name
+    )
+
+    table1_rows.append(
         {
-            "Variant": variant,
+            "Metric": display_name,
 
-            "Mean Relevance@5":
-                np.mean(
-                    storage["relevance"]
-                ),
+            "Baseline": baseline,
 
-            "Precision@5":
-                np.mean(
-                    storage["precision"]
-                ),
+            "Proposed": proposed,
 
-            "NDCG@5":
-                np.mean(
-                    storage["ndcg"]
-                ),
-
-            "Requested Ingredient Coverage":
-                np.mean(
-                    storage["coverage"]
-                ),
-
-            "Missing Ingredient Rate":
-                np.mean(
-                    storage["missing"]
-                ),
-
-            "Feasible Recommendation Rate":
-                np.mean(
-                    storage["feasible"]
-                )
+            "Improvement (Percentage Points)": improvement_percent(
+                baseline,
+                proposed
+            )
         }
     )
 
 
-results_df = pd.DataFrame(
-    results
+table1_df = pd.DataFrame(
+    table1_rows
 )
 
-results_df.to_csv(
+
+# ============================================================
+# TABLE 2
+#
+# Configuration | P@10 | R@10 | NDCG@10 |
+# Coverage | Feasibility
+# ============================================================
+
+ablation_display = [
+
+    (
+        "Full Proposed",
+        "full"
+    ),
+
+    (
+        "- Semantic Matching",
+        "no_semantic"
+    ),
+
+    (
+        "- Ingredient Importance",
+        "no_importance"
+    ),
+
+    (
+        "- Cooking Process",
+        "no_process"
+    ),
+
+    (
+        "- Feasibility Re-ranking",
+        "no_feasibility"
+    )
+]
+
+
+table2_rows = []
+
+
+for display_name, configuration in (
+    ablation_display
+):
+
+    table2_rows.append(
+        {
+            "Configuration": display_name,
+
+            "P@10": average_metric(
+                configuration,
+                "precision10"
+            ),
+
+            "R@10": average_metric(
+                configuration,
+                "recall10"
+            ),
+
+            "NDCG@10": average_metric(
+                configuration,
+                "ndcg10"
+            ),
+
+            "Coverage": average_metric(
+                configuration,
+                "coverage"
+            ),
+
+            "Feasibility": average_metric(
+                configuration,
+                "feasibility"
+            )
+        }
+    )
+
+
+table2_df = pd.DataFrame(
+    table2_rows
+)
+
+
+# ============================================================
+# SAVE
+# ============================================================
+
+table1_df.to_csv(
     OUTPUT_PATH,
+    index=False
+)
+
+table2_df.to_csv(
+    ABLATION_OUTPUT_PATH,
     index=False
 )
 
 
 # ============================================================
-# DISPLAY
+# DISPLAY TABLE 1
 # ============================================================
 
-print(
-    "\n"
-    + "=" * 100
+print()
+print()
+print("=" * 82)
+print("TABLE 1 — MAIN EVALUATION")
+print("=" * 82)
+
+
+table1_display = (
+    table1_df.copy()
 )
 
-print(
-    "FINAL PROXY EVALUATION RESULTS"
+
+for column in [
+    "Baseline",
+    "Proposed"
+]:
+
+    table1_display[
+        column
+    ] = table1_display[
+        column
+    ].map(
+        lambda value:
+        f"{value:.4f}"
+    )
+
+
+table1_display[
+    "Improvement (Percentage Points)"
+] = table1_display[
+    "Improvement (Percentage Points)"
+].map(
+    lambda value:
+    "N/A"
+    if pd.isna(value)
+    else f"{value:+.2f} pp"
 )
 
-print(
-    "=" * 100
-)
 
 print(
-    results_df.to_string(
-        index=False,
-        float_format=lambda x:
-        f"{x:.4f}"
+    table1_display.to_string(
+        index=False
     )
 )
 
+
+# ============================================================
+# DISPLAY TABLE 2
+# ============================================================
+
+print()
+print()
+print("=" * 82)
+print("TABLE 2 — ABLATION STUDY")
+print("=" * 82)
+
+
+table2_display = (
+    table2_df.copy()
+)
+
+
+for column in [
+    "P@10",
+    "R@10",
+    "NDCG@10",
+    "Coverage",
+    "Feasibility"
+]:
+
+    table2_display[
+        column
+    ] = table2_display[
+        column
+    ].map(
+        lambda value:
+        f"{value:.4f}"
+    )
+
+
 print(
-    "=" * 100
+    table2_display.to_string(
+        index=False
+    )
+)
+
+
+# ============================================================
+# EXPERIMENT INFORMATION
+# ============================================================
+
+print()
+print("=" * 82)
+print("EXPERIMENT INFORMATION")
+print("=" * 82)
+
+print(
+    f"Evaluation cases       : "
+    f"{len(evaluation_cases)}"
 )
 
 print(
-    f"\nSaved to:\n{OUTPUT_PATH}"
+    f"Candidate pool size   : "
+    f"{CANDIDATE_K}"
 )
 
 print(
-    "\nEvaluation complete."
+    f"Top-K main             : "
+    f"{TOP_K_MAIN}"
 )
+
+print(
+    f"Top-K evaluation       : "
+    f"{TOP_K_EVAL}"
+)
+
+print(
+    f"Random seed            : "
+    f"{RANDOM_STATE}"
+)
+
+print(
+    f"Relevance threshold    : "
+    f"{RELEVANCE_THRESHOLD:.2f}"
+)
+
+print()
+print(
+    "Evaluation type:"
+)
+
+print(
+    "Held-out offline proxy evaluation"
+)
+
+print(
+    "NOT human-annotated relevance evaluation."
+)
+
+
+# ============================================================
+# FILE LOCATIONS
+# ============================================================
+
+print()
+print("=" * 82)
+print("OUTPUT FILES")
+print("=" * 82)
+
+print()
+print(
+    f"Main results:"
+)
+
+print(
+    OUTPUT_PATH
+)
+
+print()
+print(
+    f"Ablation results:"
+)
+
+print(
+    ABLATION_OUTPUT_PATH
+)
+
+print()
+print("=" * 82)
+print("EVALUATION COMPLETE")
+print("=" * 82)
