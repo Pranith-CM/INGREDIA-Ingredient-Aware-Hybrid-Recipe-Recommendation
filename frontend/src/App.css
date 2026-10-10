@@ -3178,3 +3178,54 @@ button {
   }
 
 }
+
+
+/* INGREDIA — maximalist wordmark */
+.brand .ingredia-brand {
+  font-family: "Bodoni MT", "Didot", "Times New Roman", serif;
+  font-size: 1.85rem;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -1.3px;
+  line-height: 1;
+  text-transform: uppercase;
+
+  background: linear-gradient(
+    120deg,
+    #3b2922 0%,
+    #b76543 40%,
+    #e5ad87 60%,
+    #30231e 100%
+  );
+
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+
+  transition: letter-spacing 0.3s ease;
+}
+
+.brand:hover .ingredia-brand {
+  letter-spacing: 0.2px;
+}
+
+.dark-mode .brand .ingredia-brand {
+  background: linear-gradient(
+    120deg,
+    #f8e6d5,
+    #df916b,
+    #f4c5a2,
+    #fff3e7
+  );
+
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (max-width: 480px) {
+  .brand .ingredia-brand {
+    font-size: 1.4rem;
+    letter-spacing: -0.8px;
+  }
+}

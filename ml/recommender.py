@@ -2180,34 +2180,21 @@ def recommend_recipes(
             ]
         ]
 
+
         substitution_output = [
             {
-                "requested": item[
-                    "requested"
-                ],
-                "recipe_ingredient": item[
-                    "recipe_ingredient"
-                ],
-                "score": item[
-                    "score"
-                ],
-                "semantic": item[
-                    "semantic"
-                ],
-                "context": item[
-                    "context"
-                ],
-                "lexical": item[
-                    "lexical"
-                ],
-                "type": item[
-                    "type"
-                ],
+                "requested": item["requested"],
+                "replacement": item["recipe_ingredient"],
+                "recipe_ingredient": item["recipe_ingredient"],
+                "score": item["score"],
+                "semantic": item["semantic"],
+                "context": item["context"],
+                "lexical": item["lexical"],
+                "type": item["type"],
             }
-            for item in fit[
-                "substitutions"
-            ]
+            for item in fit["substitutions"]
         ]
+
 
         final_results.append(
             {

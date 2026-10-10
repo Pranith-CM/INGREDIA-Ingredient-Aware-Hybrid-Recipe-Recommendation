@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import "./App.css";
+import EvaluationView from "./Evaluation";
 
 const API_BASE = "http://127.0.0.1:5000";
 
@@ -945,10 +946,9 @@ function App() {
             />
           </span>
 
-          <span>Recipe</span>
-          <strong>
-            Generator
-          </strong>
+          <strong className="ingredia-brand">
+  Ingredia
+</strong>
         </button>
 
         <nav className="main-nav">
@@ -1005,13 +1005,29 @@ function App() {
             Recipes
           </button>
 
+                    <button
+            className={
+              view === "evaluation"
+                ? "nav-link active"
+                : "nav-link"
+            }
+            onClick={() => {
+              setView("evaluation");
+              setError("");
+
+              window.scrollTo({
+                top: 0,
+                behavior: "smooth",
+              });
+            }}
+          >
+            Evaluation
+          </button>
+
           <button
             className="theme-toggle"
             onClick={() =>
-              setDarkMode(
-                (current) =>
-                  !current
-              )
+              setDarkMode((current) => !current)
             }
             aria-label={
               darkMode
@@ -1175,6 +1191,10 @@ function App() {
               )
             }
           />
+        )}
+
+                {view === "evaluation" && (
+          <EvaluationView />
         )}
 
         {view === "detail" &&
@@ -1605,30 +1625,7 @@ function RecipeCard({
             </div>
           )}
 
-          {recipe
-            .substitutions
-            .length >
-            0 && (
-            <div className="matched-line">
-              <Sparkles
-                size={15}
-              />
-
-              {
-                recipe
-                  .substitutions
-                  .length
-              }{" "}
-              substitution
-              {recipe
-                .substitutions
-                .length !==
-              1
-                ? "s"
-                : ""}{" "}
-              used
-            </div>
-          )}
+          {/* Substitution indicator temporarily hidden */}
 
           {recipe
             .missingIngredients
@@ -2534,132 +2531,12 @@ function RecipeDetailView({
           </div>
         )}
 
-        {recipe.substitutions
-          .length >
-          0 && (
-          <div className="fit-ingredients">
-            <div>
-              <strong>
-                Ingredient
-                substitutions
-              </strong>
-
-              <div className="fit-chip-list">
-                {recipe.substitutions.map(
-                  (
-                    item,
-                    index
-                  ) => (
-                    <span
-                      className="fit-chip available"
-                      key={`${item.requested}-${item.replacement}-${index}`}
-                    >
-                      <Sparkles
-                        size={14}
-                      />
-
-                      {
-                        item.requested
-                      }
-
-                      {" → "}
-
-                      {
-                        item.replacement
-                      }
-                    </span>
-                  )
-                )}
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Ingredient substitutions temporarily hidden */}
       </div>
 
       <div className="detail-content">
         <div className="detail-column">
-          <div className="content-heading">
-            <span>
-              01
-            </span>
-
-            <h2>
-              Ingredient
-              understanding
-            </h2>
-          </div>
-
-          <p className="muted-text">
-            Ingredient roles are
-            estimated from the
-            dataset's ingredient
-            frequency, recipe
-            context, and importance
-            signals.
-          </p>
-
-          <div className="ingredient-role-groups">
-            {groups.map(
-              (role) => {
-                const rows =
-                  intelligence.filter(
-                    (item) =>
-                      item.role ===
-                      role
-                  );
-
-                if (
-                  !rows.length
-                ) {
-                  return null;
-                }
-
-                return (
-                  <div
-                    className="ingredient-role-group"
-                    key={role}
-                  >
-                    <strong>
-                      {role}
-                    </strong>
-
-                    <div className="fit-chip-list">
-                      {rows.map(
-                        (
-                          item
-                        ) => (
-                          <span
-                            className={`fit-chip ${
-                              item.available
-                                ? "available"
-                                : "missing"
-                            }`}
-                            key={
-                              item.ingredient
-                            }
-                          >
-                            {item.available ? (
-                              <Check
-                                size={
-                                  14
-                                }
-                              />
-                            ) : (
-                              "+"
-                            )}
-
-                            {
-                              item.ingredient
-                            }
-                          </span>
-                        )
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-            )}
-          </div>
+{/* Ingredient understanding section temporarily hidden */}
 
           <div className="content-heading">
             <span>
