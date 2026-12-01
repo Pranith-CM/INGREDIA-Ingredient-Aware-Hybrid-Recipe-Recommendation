@@ -422,6 +422,93 @@ function EvaluationView() {
         </div>
       </div>
 
+      {/* ABLATION METRICS HEATMAP */}
+      <div className="evaluation-panel">
+        <div className="evaluation-panel-header">
+          <div>
+            <div className="evaluation-panel-label">
+              METRIC DISTRIBUTION
+            </div>
+            <h2>Ablation metrics heatmap</h2>
+            <p>
+              Compare evaluation metrics across system configurations.
+              Color intensity is normalized separately for each metric.
+            </p>
+          </div>
+        </div>
+
+        <div className="evaluation-heatmap-wrap">
+          <table className="evaluation-heatmap">
+            <thead>
+              <tr>
+                <th scope="col">Configuration</th>
+                <th scope="col">Precision</th>
+                <th scope="col">Recall</th>
+                <th scope="col">NDCG</th>
+                <th scope="col">Coverage</th>
+                <th scope="col">Feasibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ablationEvaluation.map((row) => {
+                const metrics = [
+                  { name: "Precision", key: "precision", value: row.precision },
+                  { name: "Recall", key: "recall", value: row.recall },
+                  { name: "NDCG", key: "ndcg", value: row.ndcg },
+                  { name: "Coverage", key: "coverage", value: row.coverage },
+                  { name: "Feasibility", key: "feasibility", value: row.feasibility },
+                ];
+
+                return (
+                  <tr key={row.configuration}>
+                    <th scope="row">{row.configuration}</th>
+                    {metrics.map(({ name, key, value }) => {
+                      const values = ablationEvaluation.map(
+                        (item) => item[key]
+                      );
+                      const minValue = Math.min(...values);
+                      const maxValue = Math.max(...values);
+                      const normalized =
+                        maxValue === minValue
+                          ? 0.5
+                          : (value - minValue) / (maxValue - minValue);
+
+                      return (
+                        <td
+                          key={name}
+                          className="evaluation-heatmap-cell"
+                          style={{
+                            backgroundColor: `rgba(185, 28, 28, ${
+                              0.12 + normalized * 0.78
+                            })`,
+                            color: normalized >= 0.45 ? "#ffffff" : "inherit",
+                          }}
+                          title={`${name}: ${(value * 100).toFixed(2)}%`}
+                        >
+                          {(value * 100).toFixed(2)}%
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="evaluation-heatmap-legend">
+          <span>Lower within metric</span>
+          <div className="evaluation-heatmap-gradient" />
+          <span>Higher within metric</span>
+        </div>
+
+        <p className="evaluation-heatmap-footnote">
+          Values are taken from the existing ablation results. Color intensity
+          indicates relative position within each metric's observed range,
+          not statistical significance.
+        </p>
+      </div>
+
       {/* METHODOLOGY */}
       <div className="evaluation-note">
         <div className="evaluation-note-icon">

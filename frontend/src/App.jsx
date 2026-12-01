@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import "./App.css";
+import Chatbot from "./Chatbot";
 import EvaluationView from "./Evaluation";
 
 const API_BASE = "http://127.0.0.1:5000";
@@ -1025,6 +1026,24 @@ function App() {
           </button>
 
           <button
+            className={
+              view === "chatbot"
+                ? "nav-link active"
+                : "nav-link"
+            }
+            onClick={() => {
+              setView("chatbot");
+              setError("");
+              window.scrollTo({
+                top: 0,
+                behavior: "smooth",
+              });
+            }}
+          >
+            Chatbot
+          </button>
+
+          <button
             className="theme-toggle"
             onClick={() =>
               setDarkMode((current) => !current)
@@ -1196,6 +1215,8 @@ function App() {
                 {view === "evaluation" && (
           <EvaluationView />
         )}
+       
+        {view === "chatbot" && <Chatbot />}
 
         {view === "detail" &&
           selectedRecipe && (

@@ -103,7 +103,8 @@ with open(
 
 
 semantic_model = SentenceTransformer(
-    semantic_model_name
+    semantic_model_name,
+    local_files_only=True
 )
 
 
